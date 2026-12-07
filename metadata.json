@@ -1,0 +1,6 @@
+{
+  "name": "ASS Studio — VS Code Extension Architect & Karaoke Scripter",
+  "description": "High-contrast monochrome broadcast workbench for architecting and scripting a three-pane SubStation Alpha (.ass) VS Code extension with bundled FFmpeg and AI-assisted batch karaoke editing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

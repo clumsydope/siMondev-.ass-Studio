@@ -19,7 +19,7 @@ export interface ExtensionBlueprintConfig {
 
 export interface GeneratedExtensionFile {
   path: string;
-  language: 'json' | 'typescript' | 'html' | 'css' | 'javascript';
+  language: 'json' | 'typescript' | 'html' | 'css' | 'javascript' | 'ignore';
   purpose: string;
   content: string;
 }
@@ -246,8 +246,13 @@ export function generateExtensionFiles(cfg: ExtensionBlueprintConfig): Generated
         typescript: '^5.6.0',
       },
       scripts: {
-        build: 'esbuild src/extension.ts --bundle --platform=node --external:vscode --outfile=dist/extension.js',
+        'vscode:prepublish': 'npm run build',
+        build:
+          cfg.ffmpegMode === 'ffmpeg-static'
+            ? 'esbuild src/extension.ts --bundle --platform=node --external:vscode --external:ffmpeg-static --external:ffprobe-static --outfile=dist/extension.js'
+            : 'esbuild src/extension.ts --bundle --platform=node --external:vscode --outfile=dist/extension.js',
         watch: 'npm run build -- --watch',
+        package: 'npx @vscode/vsce package',
       },
     },
     null,
@@ -1916,7 +1921,65 @@ vscode.postMessage({ type: 'ready' });`;
     });
   }
 
+  const vscodeIgnore =
+    cfg.ffmpegMode === 'ffmpeg-static'
+      ? `# Optimize VSIX size: ship only bundled dist/, webview/, grammars, and FFmpeg binaries
+.vscode/**
+.vscode-test/**
+src/**
+test/**
+tests/**
+**/*.ts
+**/*.map
+tsconfig.json
+.eslintrc*
+eslint.config.*
+esbuild.*
+.gitignore
+.git/**
+*.vsix
+*.log
+.DS_Store
+
+# Exclude devDependencies and unrelated node_modules while keeping FFmpeg/FFprobe binaries
+node_modules/*
+!node_modules/ffmpeg-static
+!node_modules/ffmpeg-static/**
+!node_modules/ffprobe-static
+!node_modules/ffprobe-static/**
+node_modules/ffmpeg-static/*.md
+node_modules/ffprobe-static/*.md
+`
+      : `# Optimize VSIX size: system PATH FFmpeg mode ships zero node_modules
+.vscode/**
+.vscode-test/**
+src/**
+test/**
+tests/**
+**/*.ts
+**/*.map
+tsconfig.json
+.eslintrc*
+eslint.config.*
+esbuild.*
+.gitignore
+.git/**
+*.vsix
+*.log
+.DS_Store
+node_modules/**
+`;
+
   generated.push(
+    {
+      path: '.vscodeignore',
+      language: 'ignore',
+      purpose:
+        cfg.ffmpegMode === 'ffmpeg-static'
+          ? 'VSIX Packaging Rules (Excludes Dev Packages, Keeps FFmpeg Binaries)'
+          : 'VSIX Packaging Rules (Excludes All node_modules & Dev Sources)',
+      content: vscodeIgnore,
+    },
     {
       path: 'webview/index.html',
       language: 'html',

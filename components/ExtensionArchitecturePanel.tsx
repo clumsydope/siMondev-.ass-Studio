@@ -182,15 +182,41 @@ export function ExtensionArchitecturePanel({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={handleExportZip}
-            disabled={exporting}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#FAFAFA] text-[#09090B] hover:bg-[#E4E4E7] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" />
-            {exporting ? 'Packaging Archive...' : 'Download Extension .zip'}
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSelectedPath('.vscodeignore')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs text-[#E4E4E7] border border-[#27272A] bg-[#09090B] hover:bg-[#18181B] transition-colors whitespace-nowrap shrink-0"
+            >
+              Inspect .vscodeignore
+            </button>
+            <button
+              type="button"
+              onClick={handleExportZip}
+              disabled={exporting}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#FAFAFA] text-[#09090B] hover:bg-[#E4E4E7] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {exporting ? 'Packaging Archive...' : 'Download Extension .zip'}
+            </button>
+          </div>
+        </div>
+
+        {/* VSIX Packaging Helper Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2 border-b border-[#27272A] bg-[#09090B] text-xs text-[#A1A1AA]">
+          <div className="flex flex-wrap items-center gap-2 font-mono">
+            <span className="text-[#71717A]">VSIX Build:</span>
+            <span className="text-[#FAFAFA]">npm install &amp;&amp; npm run package</span>
+            <span aria-hidden="true" className="text-[#52525B]">·</span>
+            <span>
+              {config.ffmpegMode === 'ffmpeg-static'
+                ? 'Keeps ffmpeg-static & ffprobe-static binaries, excludes dev node_modules & src'
+                : 'Excludes all node_modules, src & maps for minimal VSIX'}
+            </span>
+          </div>
+          <span className="font-mono text-[#71717A] tabular-nums">
+            Prepublish hook: vscode:prepublish → npm run build
+          </span>
         </div>
 
         {/* Config Strip */}
@@ -372,7 +398,15 @@ export function ExtensionArchitecturePanel({
             {activeFile && (
               <SyntaxCodeBlock
                 code={activeFile.content}
-                language={activeFile.language === 'json' || activeFile.language === 'typescript' || activeFile.language === 'javascript' ? 'lua' : 'ass'}
+                language={
+                  activeFile.language === 'ignore'
+                    ? 'python'
+                    : activeFile.language === 'json' ||
+                        activeFile.language === 'typescript' ||
+                        activeFile.language === 'javascript'
+                      ? 'lua'
+                      : 'ass'
+                }
                 maxHeightClass="max-h-[420px]"
               />
             )}

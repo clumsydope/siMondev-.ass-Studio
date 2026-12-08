@@ -2750,9 +2750,9 @@ button.tab-btn.active {
 .zoom-readout { min-width: 30px; text-align: center; font-size: 11px; color: #d4d4d8; }
 .table-wrap { flex: 1; min-height: 0; overflow: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
-th, td { padding: 6px 10px; border-bottom: 1px solid var(--vscode-panel-border, #27272a); text-align: left; }
+th, td { padding: 5px 8px; border-bottom: 1px solid var(--vscode-panel-border, #27272a); text-align: left; vertical-align: middle; }
 th { position: sticky; top: 0; background: var(--vscode-editorGroupHeader-tabsBackground, #121216); color: var(--vscode-descriptionForeground, #a1a1aa); font-weight: 500; z-index: 2; }
-th.col-actions, td.col-actions { text-align: right; white-space: nowrap; }
+th.col-actions, td.col-actions { text-align: right; white-space: nowrap; width: 68px; }
 .row-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; }
 button.row-action-btn { padding: 2px 6px; min-width: 24px; height: 22px; font-size: 10px; }
 #assRows tr:nth-child(odd) { background: var(--row-odd-bg); }
@@ -2760,6 +2760,26 @@ button.row-action-btn { padding: 2px 6px; min-width: 24px; height: 22px; font-si
 #assRows tr:hover { background: var(--row-hover-bg); }
 #assRows tr.selected { background: var(--row-selected-bg); color: var(--row-selected-fg); }
 td.mono { white-space: nowrap; }
+.cell-input {
+  box-sizing: border-box;
+  background: var(--vscode-input-background, #09090b);
+  color: var(--vscode-input-foreground, #fafafa);
+  border: 1px solid var(--vscode-input-border, #27272a);
+  padding: 3px 6px;
+  font-size: 11px;
+  line-height: 1.2;
+  font-family: inherit;
+  border-radius: 0;
+}
+.cell-input:focus {
+  outline: none;
+  border-color: var(--vscode-focusBorder, #fafafa);
+}
+.cell-layer { width: 50px; }
+.cell-time { width: 92px; }
+.cell-text { width: 100%; min-width: 160px; }
+.cell-dialog-col { min-width: 200px; }
+.dialog-preview { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 520px; }
 .code-view { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--vscode-editor-background, #09090b); }
 .code-view-header { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--vscode-panel-border, #27272a); background: var(--vscode-editorGroupHeader-tabsBackground, #121216); font-size: 11px; color: var(--vscode-descriptionForeground, #a1a1aa); }
 .code-pre { flex: 1; overflow: auto; padding: 10px 12px; font-size: 11px; line-height: 1.5; color: var(--vscode-editor-foreground, #e4e4e7); white-space: pre-wrap; word-break: break-word; }
@@ -3970,9 +3990,28 @@ canvas.addEventListener('pointerdown', (e) => {
     try { canvas.setPointerCapture(e.pointerId); } catch {}
   }
   const rect = canvas.getBoundingClientRect();
-  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+  const clickX = e.clientX - rect.left;
+  const ratio = Math.max(0, Math.min(1, clickX / Math.max(1, rect.width)));
   const vp = getViewport();
   const downMs = Math.round(vp.startMs + ratio * vp.windowMs);
+
+  const sel = parsedRows.find((r) => r.lineNumber === selectedLineNumber);
+  const hitTolerancePx = 9;
+
+  if (sel && e.button === 0 && !e.shiftKey) {
+    const xStart = ((sel.startMs - vp.startMs) / vp.windowMs) * rect.width;
+    const xEnd = ((sel.endMs - vp.startMs) / vp.windowMs) * rect.width;
+    if (Math.abs(clickX - xStart) <= hitTolerancePx) {
+      dragSession = { mode: 'edge-start', lineNumber: sel.lineNumber };
+      canvas.style.cursor = 'ew-resize';
+      return;
+    }
+    if (Math.abs(clickX - xEnd) <= hitTolerancePx) {
+      dragSession = { mode: 'edge-end', lineNumber: sel.lineNumber };
+      canvas.style.cursor = 'ew-resize';
+      return;
+    }
+  }
 
   if (waveformZoom > 1 || e.shiftKey || e.button === 1) {
     dragSession = {
@@ -3982,7 +4021,14 @@ canvas.addEventListener('pointerdown', (e) => {
       downStartMs: vp.startMs,
       moved: false,
     };
+    canvas.style.cursor = 'grabbing';
     return;
+  }
+
+  const clickedRow = parsedRows.find((r) => downMs >= r.startMs && downMs <= r.endMs);
+  if (clickedRow && clickedRow.lineNumber !== selectedLineNumber) {
+    selectedLineNumber = clickedRow.lineNumber;
+    renderSyncedViews();
   }
 
   dragSession = { mode: 'scrub' };
@@ -3990,9 +4036,47 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 
 canvas.addEventListener('pointermove', (e) => {
-  if (!dragSession) return;
   const rect = canvas.getBoundingClientRect();
+  const clickX = e.clientX - rect.left;
   const vp = getViewport();
+  const ratio = Math.max(0, Math.min(1, clickX / Math.max(1, rect.width)));
+  const curMs = Math.round(vp.startMs + ratio * vp.windowMs);
+
+  if (!dragSession) {
+    const sel = parsedRows.find((r) => r.lineNumber === selectedLineNumber);
+    const hitTolerancePx = 9;
+    if (sel) {
+      const xStart = ((sel.startMs - vp.startMs) / vp.windowMs) * rect.width;
+      const xEnd = ((sel.endMs - vp.startMs) / vp.windowMs) * rect.width;
+      if (Math.abs(clickX - xStart) <= hitTolerancePx || Math.abs(clickX - xEnd) <= hitTolerancePx) {
+        canvas.style.cursor = 'ew-resize';
+        return;
+      }
+    }
+    canvas.style.cursor = waveformZoom > 1 ? 'grab' : 'crosshair';
+    return;
+  }
+
+  if (dragSession.mode === 'edge-start') {
+    canvas.style.cursor = 'ew-resize';
+    const row = parsedRows.find((r) => r.lineNumber === dragSession.lineNumber);
+    if (!row) return;
+    const clampedStart = Math.max(0, Math.min(row.endMs - 50, curMs));
+    updateRowTiming(row.lineNumber, clampedStart, row.endMs);
+    drawPeaks();
+    return;
+  }
+
+  if (dragSession.mode === 'edge-end') {
+    canvas.style.cursor = 'ew-resize';
+    const row = parsedRows.find((r) => r.lineNumber === dragSession.lineNumber);
+    if (!row) return;
+    const clampedEnd = Math.min(durationMs, Math.max(row.startMs + 50, curMs));
+    updateRowTiming(row.lineNumber, row.startMs, clampedEnd);
+    drawPeaks();
+    return;
+  }
+
   if (dragSession.mode === 'pan-or-click') {
     const dx = e.clientX - dragSession.downX;
     if (!dragSession.moved && Math.abs(dx) <= 4) return;
@@ -4002,9 +4086,9 @@ canvas.addEventListener('pointermove', (e) => {
     drawPeaks();
     return;
   }
+
   if (dragSession.mode === 'scrub') {
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-    seekFromMs(vp.startMs + ratio * vp.windowMs);
+    seekFromMs(curMs);
   }
 });
 
@@ -4015,13 +4099,24 @@ function endCanvasDrag(e) {
   if (canvas.hasPointerCapture && canvas.hasPointerCapture(e.pointerId)) {
     try { canvas.releasePointerCapture(e.pointerId); } catch {}
   }
+  canvas.style.cursor = waveformZoom > 1 ? 'grab' : 'crosshair';
   if (finished.mode === 'pan-or-click' && !finished.moved) {
+    const clickedRow = parsedRows.find((r) => finished.downMs >= r.startMs && finished.downMs <= r.endMs);
+    if (clickedRow && clickedRow.lineNumber !== selectedLineNumber) {
+      selectedLineNumber = clickedRow.lineNumber;
+      renderSyncedViews();
+    }
     seekFromMs(finished.downMs);
+  } else if (finished.mode === 'edge-start' || finished.mode === 'edge-end') {
+    publishState();
   }
 }
 
 canvas.addEventListener('pointerup', endCanvasDrag);
 canvas.addEventListener('pointercancel', endCanvasDrag);
+canvas.addEventListener('pointerleave', () => {
+  if (!dragSession) canvas.style.cursor = waveformZoom > 1 ? 'grab' : 'crosshair';
+});
 
 function toMs(t, format) {
   const fmtMode = format || docFormat || 'ass';
@@ -4189,7 +4284,22 @@ function serializeAsTarget(targetFormat) {
   ].join('\\n');
 }
 
-function updateAssCueText(lineNumber, nextText) {
+function updateRowField(lineNumber, field, value) {
+  const row = parsedRows.find((r) => r.lineNumber === lineNumber);
+  if (!row) return;
+
+  if (field === 'layer') {
+    row.layer = Math.max(0, Math.min(99, Number(value) || 0));
+  } else if (field === 'start') {
+    row.start = String(value).trim();
+    row.startMs = toMs(row.start, docFormat);
+  } else if (field === 'end') {
+    row.end = String(value).trim();
+    row.endMs = toMs(row.end, docFormat);
+  } else if (field === 'text') {
+    row.text = String(value);
+  }
+
   if (docFormat === 'ass' || rawDocumentText.includes('Dialogue:')) {
     let idx = 0;
     const next = String(rawDocumentText || '').split(/\\r?\\n/).map((line) => {
@@ -4197,14 +4307,70 @@ function updateAssCueText(lineNumber, nextText) {
       idx++;
       if (idx !== lineNumber) return line;
       const parts = line.slice(9).trimStart().split(',');
-      return 'Dialogue: ' + parts.slice(0, 9).join(',') + ',' + nextText;
+      const layer = field === 'layer' ? String(row.layer) : parts[0];
+      const start = field === 'start' ? row.start : parts[1];
+      const end = field === 'end' ? row.end : parts[2];
+      const style = parts[3] || 'Default';
+      const actor = parts[4] || '';
+      const marginL = parts[5] || '0';
+      const marginR = parts[6] || '0';
+      const marginV = parts[7] || '0';
+      const effect = parts[8] || '';
+      const text = field === 'text' ? row.text : parts.slice(9).join(',');
+      return 'Dialogue: ' + [layer, start, end, style, actor, marginL, marginR, marginV, effect].join(',') + ',' + text;
     }).join('\\n');
+    rawDocumentText = next;
     vscode.postMessage({ type: 'updateSubtitleContent', content: next });
-    return;
+  } else {
+    vscode.postMessage({ type: 'updateSubtitleContent', content: serializeAsTarget(docFormat) });
   }
-  const cloned = parsedRows.map((r) => (r.lineNumber === lineNumber ? Object.assign({}, r, { text: nextText }) : r));
-  parsedRows = cloned;
-  vscode.postMessage({ type: 'updateSubtitleContent', content: serializeAsTarget(docFormat) });
+
+  if (octopusInstance && octopusReady) {
+    const assText = serializeAsTarget('ass');
+    lastOctopusTrack = assText;
+    octopusInstance.setTrack(assText);
+    octopusInstance.setCurrentTime(playheadMs / 1000);
+  }
+  drawPeaks();
+}
+
+function updateRowTiming(lineNumber, startMs, endMs) {
+  const row = parsedRows.find((r) => r.lineNumber === lineNumber);
+  if (!row) return;
+  row.startMs = Math.max(0, Math.round(startMs));
+  row.endMs = Math.max(row.startMs + 50, Math.round(endMs));
+  row.start = docFormat === 'srt' ? fmtSrtOrVtt(row.startMs, ',') : docFormat === 'vtt' ? fmtSrtOrVtt(row.startMs, '.') : fmtAssShort(row.startMs);
+  row.end = docFormat === 'srt' ? fmtSrtOrVtt(row.endMs, ',') : docFormat === 'vtt' ? fmtSrtOrVtt(row.endMs, '.') : fmtAssShort(row.endMs);
+
+  if (docFormat === 'ass' || rawDocumentText.includes('Dialogue:')) {
+    let idx = 0;
+    const next = String(rawDocumentText || '').split(/\\r?\\n/).map((line) => {
+      if (!line.startsWith('Dialogue:')) return line;
+      idx++;
+      if (idx !== lineNumber) return line;
+      const parts = line.slice(9).trimStart().split(',');
+      parts[1] = row.start;
+      parts[2] = row.end;
+      return 'Dialogue: ' + parts.join(',');
+    }).join('\\n');
+    rawDocumentText = next;
+    vscode.postMessage({ type: 'updateSubtitleContent', content: next });
+  } else {
+    vscode.postMessage({ type: 'updateSubtitleContent', content: serializeAsTarget(docFormat) });
+  }
+
+  const startInp = assRows.querySelector('tr[data-line="' + lineNumber + '"] input[data-field="start"]');
+  if (startInp && document.activeElement !== startInp) startInp.value = row.start;
+  const endInp = assRows.querySelector('tr[data-line="' + lineNumber + '"] input[data-field="end"]');
+  if (endInp && document.activeElement !== endInp) endInp.value = row.end;
+
+  if (octopusInstance && octopusReady) {
+    const assText = serializeAsTarget('ass');
+    lastOctopusTrack = assText;
+    octopusInstance.setTrack(assText);
+    octopusInstance.setCurrentTime(playheadMs / 1000);
+  }
+  drawPeaks();
 }
 
 function splitRowKaraoke(row) {
@@ -4215,7 +4381,8 @@ function splitRowKaraoke(row) {
   const perWord = Math.max(1, Math.floor(totalCs / words.length));
   const rem = totalCs - perWord * words.length;
   const tagged = words.map((w, i) => '{\\\\kf' + (perWord + (i === words.length - 1 ? rem : 0)) + '}' + w).join(' ');
-  updateAssCueText(row.lineNumber, '{\\\\fad(120,120)}' + tagged);
+  updateRowField(row.lineNumber, 'text', '{\\\\fad(120,120)}' + tagged);
+  renderActiveView();
 }
 
 function deleteRow(lineNumber) {
@@ -4226,6 +4393,7 @@ function deleteRow(lineNumber) {
       idx++;
       return idx !== lineNumber;
     }).join('\\n');
+    rawDocumentText = next;
     vscode.postMessage({ type: 'updateSubtitleContent', content: next });
     return;
   }
@@ -4240,6 +4408,7 @@ function addSubtitleLine() {
   if (docFormat === 'ass' || rawDocumentText.includes('[Events]')) {
     const newLine = 'Dialogue: 0,' + fmtAssShort(startMs) + ',' + fmtAssShort(endMs) + ',Default,,0,0,0,,New subtitle line';
     const next = (rawDocumentText || serializeAsTarget('ass')).trimEnd() + '\\n' + newLine + '\\n';
+    rawDocumentText = next;
     vscode.postMessage({ type: 'updateSubtitleContent', content: next });
     return;
   }
@@ -4279,6 +4448,20 @@ function renderGrid() {
       )
     : parsedRows;
 
+  const activeEl = document.activeElement;
+  let activeFocusInfo = null;
+  if (activeEl && activeEl.classList && activeEl.classList.contains('cell-input')) {
+    const parentTr = activeEl.closest('tr');
+    if (parentTr && parentTr.dataset.line) {
+      activeFocusInfo = {
+        line: parentTr.dataset.line,
+        field: activeEl.dataset.field,
+        start: typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null,
+        end: typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null,
+      };
+    }
+  }
+
   const frag = document.createDocumentFragment();
   if (visibleRows.length === 0) {
     const tr = document.createElement('tr');
@@ -4297,14 +4480,108 @@ function renderGrid() {
   visibleRows.forEach((row) => {
     const tr = document.createElement('tr');
     tr.dataset.line = String(row.lineNumber);
-    if (row.lineNumber === selectedLineNumber) tr.className = 'selected';
+    const isSelected = row.lineNumber === selectedLineNumber;
+    if (isSelected) tr.className = 'selected';
 
-    [row.lineNumber, row.layer, row.start, row.end, row.text].forEach((val) => {
-      const td = document.createElement('td');
-      td.className = 'mono';
-      td.textContent = String(val ?? '');
-      tr.appendChild(td);
-    });
+    const numTd = document.createElement('td');
+    numTd.className = 'mono';
+    numTd.textContent = String(row.lineNumber).padStart(2, '0');
+    tr.appendChild(numTd);
+
+    if (isSelected) {
+      const layerTd = document.createElement('td');
+      const layerInp = document.createElement('input');
+      layerInp.type = 'number';
+      layerInp.min = '0';
+      layerInp.max = '99';
+      layerInp.dataset.field = 'layer';
+      layerInp.className = 'cell-input cell-layer mono';
+      layerInp.value = String(row.layer ?? 0);
+      layerInp.setAttribute('aria-label', 'Layer for line ' + row.lineNumber);
+      layerInp.addEventListener('click', (e) => e.stopPropagation());
+      layerInp.addEventListener('input', (e) => updateRowField(row.lineNumber, 'layer', e.target.value));
+      layerInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') layerInp.blur(); });
+      layerTd.appendChild(layerInp);
+      tr.appendChild(layerTd);
+
+      const startTd = document.createElement('td');
+      const startInp = document.createElement('input');
+      startInp.type = 'text';
+      startInp.dataset.field = 'start';
+      startInp.className = 'cell-input cell-time mono';
+      startInp.value = String(row.start ?? '');
+      startInp.setAttribute('aria-label', 'Start time for line ' + row.lineNumber);
+      startInp.addEventListener('click', (e) => e.stopPropagation());
+      startInp.addEventListener('change', (e) => updateRowField(row.lineNumber, 'start', e.target.value));
+      startInp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          updateRowField(row.lineNumber, 'start', startInp.value);
+          startInp.blur();
+        }
+      });
+      startTd.appendChild(startInp);
+      tr.appendChild(startTd);
+
+      const endTd = document.createElement('td');
+      const endInp = document.createElement('input');
+      endInp.type = 'text';
+      endInp.dataset.field = 'end';
+      endInp.className = 'cell-input cell-time mono';
+      endInp.value = String(row.end ?? '');
+      endInp.setAttribute('aria-label', 'End time for line ' + row.lineNumber);
+      endInp.addEventListener('click', (e) => e.stopPropagation());
+      endInp.addEventListener('change', (e) => updateRowField(row.lineNumber, 'end', e.target.value));
+      endInp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          updateRowField(row.lineNumber, 'end', endInp.value);
+          endInp.blur();
+        }
+      });
+      endTd.appendChild(endInp);
+      tr.appendChild(endTd);
+
+      const textTd = document.createElement('td');
+      textTd.className = 'cell-dialog-col';
+      const textInp = document.createElement('input');
+      textInp.type = 'text';
+      textInp.dataset.field = 'text';
+      textInp.className = 'cell-input cell-text mono';
+      textInp.value = String(row.text ?? '');
+      textInp.setAttribute('aria-label', 'Dialog text for line ' + row.lineNumber);
+      textInp.addEventListener('click', (e) => e.stopPropagation());
+      textInp.addEventListener('input', (e) => updateRowField(row.lineNumber, 'text', e.target.value));
+      textInp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          updateRowField(row.lineNumber, 'text', textInp.value);
+          textInp.blur();
+        }
+      });
+      textTd.appendChild(textInp);
+      tr.appendChild(textTd);
+    } else {
+      const layerTd = document.createElement('td');
+      layerTd.className = 'mono';
+      layerTd.textContent = String(row.layer ?? 0);
+      tr.appendChild(layerTd);
+
+      const startTd = document.createElement('td');
+      startTd.className = 'mono';
+      startTd.textContent = String(row.start ?? '');
+      tr.appendChild(startTd);
+
+      const endTd = document.createElement('td');
+      endTd.className = 'mono';
+      endTd.textContent = String(row.end ?? '');
+      tr.appendChild(endTd);
+
+      const textTd = document.createElement('td');
+      textTd.className = 'cell-dialog-col';
+      const textSpan = document.createElement('span');
+      textSpan.className = 'dialog-preview mono';
+      textSpan.textContent = String(row.text ?? '');
+      textTd.appendChild(textSpan);
+      tr.appendChild(textTd);
+    }
 
     const actTd = document.createElement('td');
     actTd.className = 'col-actions';
@@ -4337,6 +4614,7 @@ function renderGrid() {
     tr.appendChild(actTd);
 
     tr.addEventListener('click', () => {
+      if (selectedLineNumber === row.lineNumber) return;
       selectedLineNumber = row.lineNumber;
       playheadMs = row.startMs;
       seeker.value = String(playheadMs / 1000);
@@ -4347,6 +4625,19 @@ function renderGrid() {
     frag.appendChild(tr);
   });
   assRows.replaceChildren(frag);
+  if (activeFocusInfo) {
+    const targetInput = assRows.querySelector(
+      'tr[data-line="' + activeFocusInfo.line + '"] input[data-field="' + activeFocusInfo.field + '"]'
+    );
+    if (targetInput) {
+      targetInput.focus();
+      if (activeFocusInfo.start !== null && activeFocusInfo.end !== null) {
+        try {
+          targetInput.setSelectionRange(activeFocusInfo.start, activeFocusInfo.end);
+        } catch {}
+      }
+    }
+  }
 }
 
 function renderActiveView() {
@@ -4458,24 +4749,76 @@ function drawPeaks() {
     }
   }
 
+  for (const line of parsedRows) {
+    if (line.endMs < vp.startMs || line.startMs > vp.endMs) continue;
+    const lx1 = Math.max(0, msToX(line.startMs));
+    const lx2 = Math.min(w, msToX(line.endMs));
+    const isSelected = line.lineNumber === selectedLineNumber;
+    ctx.fillStyle = isSelected ? 'rgba(250, 250, 250, 0.10)' : 'rgba(161, 161, 170, 0.04)';
+    ctx.fillRect(lx1, 14, Math.max(2, lx2 - lx1), h - 18);
+  }
+
   const sel = parsedRows.find((r) => r.lineNumber === selectedLineNumber);
   if (sel && sel.endMs >= vp.startMs && sel.startMs <= vp.endMs) {
     const x1 = Math.max(0, msToX(sel.startMs));
     const x2 = Math.min(w, msToX(sel.endMs));
-    ctx.fillStyle = 'rgba(250, 250, 250, 0.08)';
-    ctx.fillRect(x1, 0, Math.max(2, x2 - x1), h);
+
     let offset = 0;
     const kMatches = [...sel.text.matchAll(/\\\\(?:kf|ko|k|K)(\\d+)/g)];
     ctx.strokeStyle = '#71717a';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 3]);
     for (const m of kMatches) {
       offset += Number(m[1]) * 10;
       const kx = msToX(sel.startMs + offset);
       if (kx > x1 && kx < x2) {
         ctx.beginPath();
-        ctx.moveTo(kx, 8);
+        ctx.moveTo(kx, 16);
         ctx.lineTo(kx, h - 8);
         ctx.stroke();
       }
+    }
+    ctx.setLineDash([]);
+
+    // Solid boundary lines for selected cue
+    ctx.strokeStyle = '#fafafa';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x1, 0);
+    ctx.lineTo(x1, h);
+    ctx.moveTo(x2, 0);
+    ctx.lineTo(x2, h);
+    ctx.stroke();
+
+    // Boundary handle grip tabs at top and bottom
+    ctx.fillStyle = '#fafafa';
+    ctx.fillRect(x1 - 3, 0, 6, 8);
+    ctx.fillRect(x1 - 3, h - 8, 6, 8);
+    ctx.fillRect(x2 - 3, 0, 6, 8);
+    ctx.fillRect(x2 - 3, h - 8, 6, 8);
+
+    // Timecode badges
+    ctx.font = '9px monospace';
+    const badgeW = 54;
+    if (x1 >= -10 && x1 <= w + 10) {
+      const bx = Math.min(w - badgeW - 2, Math.max(2, x1 + 4));
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
+      ctx.fillRect(bx, 10, badgeW, 12);
+      ctx.strokeStyle = '#3f3f46';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx, 10, badgeW, 12);
+      ctx.fillStyle = '#fafafa';
+      ctx.fillText(sel.start, bx + 3, 19);
+    }
+    if (x2 >= -10 && x2 <= w + 10) {
+      const bx = Math.max(2, Math.min(w - badgeW - 2, x2 - badgeW - 4));
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
+      ctx.fillRect(bx, 10, badgeW, 12);
+      ctx.strokeStyle = '#3f3f46';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx, 10, badgeW, 12);
+      ctx.fillStyle = '#fafafa';
+      ctx.fillText(sel.end, bx + 3, 19);
     }
   }
 

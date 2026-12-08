@@ -9,10 +9,19 @@ import {
   Layers,
   TerminalSquare,
   Check,
+  SlidersHorizontal,
+  Palette,
+  FolderOpen,
+  Save,
+  Plus,
+  Columns2,
+  Sparkles,
 } from 'lucide-react';
 import JSZip from 'jszip';
 import {
+  DEFAULT_TOOLBAR_LAYOUT,
   ExtensionBlueprintConfig,
+  ToolbarFlexConfig,
   generateExtensionFiles,
 } from '@/lib/vscode-extension-generator';
 import { SyntaxCodeBlock } from './SyntaxCodeBlock';
@@ -31,6 +40,16 @@ export function ExtensionArchitecturePanel({
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
 
+  const toolbarLayout: ToolbarFlexConfig = {
+    ...DEFAULT_TOOLBAR_LAYOUT,
+    ...(config.toolbarLayout ?? {}),
+  };
+  const updateToolbarLayout = (patch: Partial<ToolbarFlexConfig>) => {
+    onChangeConfig({
+      ...config,
+      toolbarLayout: { ...toolbarLayout, ...patch },
+    });
+  };
   const activeFile = files.find((f) => f.path === selectedPath) ?? files[0];
 
   const handleCopyFile = async () => {
@@ -51,7 +70,7 @@ export function ExtensionArchitecturePanel({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${config.extensionSlug || 'ass-karaoke-studio'}-vscode-ext.zip`;
+      a.download = 'ssa-karaoke-studio-vscode-ext.zip';
       a.click();
       URL.revokeObjectURL(url);
     } finally {
@@ -220,30 +239,27 @@ export function ExtensionArchitecturePanel({
         </div>
 
         {/* Config Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 p-4 border-b border-[#27272A] bg-[#09090B]">
-          <label className="flex flex-col gap-1 text-xs">
-            <span className="text-[#A1A1AA]">Extension Slug</span>
-            <input
-              type="text"
-              value={config.extensionSlug}
-              onChange={(e) =>
-                onChangeConfig({ ...config, extensionSlug: e.target.value })
-              }
-              className="px-2.5 py-1.5 bg-[#121216] border border-[#27272A] font-mono text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
-            />
-          </label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 p-4 border-b border-[#27272A] bg-[#09090B]">
+          <div className="flex flex-col gap-1 text-xs">
+            <span className="text-[#A1A1AA]">Extension Name</span>
+            <span className="px-2.5 py-1.5 bg-[#121216] border border-[#27272A] font-mono text-xs text-[#FAFAFA] truncate">
+              .ASS Karaoke Studio
+            </span>
+          </div>
 
-          <label className="flex flex-col gap-1 text-xs">
+          <div className="flex flex-col gap-1 text-xs">
+            <span className="text-[#A1A1AA]">Extension Slug</span>
+            <span className="px-2.5 py-1.5 bg-[#121216] border border-[#27272A] font-mono text-xs text-[#FAFAFA] truncate">
+              ssa-karaoke-studio
+            </span>
+          </div>
+
+          <div className="flex flex-col gap-1 text-xs">
             <span className="text-[#A1A1AA]">Publisher ID</span>
-            <input
-              type="text"
-              value={config.publisher}
-              onChange={(e) =>
-                onChangeConfig({ ...config, publisher: e.target.value })
-              }
-              className="px-2.5 py-1.5 bg-[#121216] border border-[#27272A] font-mono text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
-            />
-          </label>
+            <span className="px-2.5 py-1.5 bg-[#121216] border border-[#27272A] font-mono text-xs text-[#FAFAFA] truncate">
+              sii-Mondev
+            </span>
+          </div>
 
           <label className="flex flex-col gap-1 text-xs">
             <span className="text-[#A1A1AA]">FFmpeg Strategy</span>
@@ -341,6 +357,241 @@ export function ExtensionArchitecturePanel({
                 />
                 <span>.vtt</span>
               </label>
+            </div>
+          </div>
+        </div>
+
+        {/* Webview Button Flex & Alignment Config */}
+        <div className="p-4 border-b border-[#27272A] bg-[#0D0D10] flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-[#FAFAFA]">
+                Bottom Pane Toolbar Flex &amp; Alignment Config (Pure CSS)
+              </h3>
+              <p className="text-[11px] text-[#71717A] mt-0.5">
+                Controls <span className="font-mono text-[#A1A1AA]">.editor-toolbar-container</span> variables using native VS Code <span className="font-mono text-[#A1A1AA]">--vscode-button-*</span> tokens and compact icons.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => updateToolbarLayout(DEFAULT_TOOLBAR_LAYOUT)}
+                className="px-2.5 py-1 text-[11px] text-[#A1A1AA] border border-[#27272A] bg-[#09090B] hover:text-[#FAFAFA] hover:bg-[#18181B] whitespace-nowrap shrink-0"
+              >
+                Reset Ideal Flex
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedPath('webview/styles.css')}
+                className="px-2.5 py-1 text-[11px] text-[#FAFAFA] border border-[#27272A] bg-[#121216] hover:bg-[#18181B] whitespace-nowrap shrink-0"
+              >
+                Inspect webview/styles.css
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
+            <label className="flex flex-col gap-1 text-[11px]">
+              <span className="text-[#A1A1AA]">flex-wrap</span>
+              <select
+                value={toolbarLayout.flexWrap}
+                onChange={(e) =>
+                  updateToolbarLayout({
+                    flexWrap: e.target.value as ToolbarFlexConfig['flexWrap'],
+                  })
+                }
+                className="px-2 py-1.5 bg-[#121216] border border-[#27272A] font-mono text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+              >
+                <option value="wrap">wrap</option>
+                <option value="nowrap">nowrap</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1 text-[11px]">
+              <span className="text-[#A1A1AA]">justify-content</span>
+              <select
+                value={toolbarLayout.justifyContent}
+                onChange={(e) =>
+                  updateToolbarLayout({
+                    justifyContent: e.target.value as ToolbarFlexConfig['justifyContent'],
+                  })
+                }
+                className="px-2 py-1.5 bg-[#121216] border border-[#27272A] font-mono text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+              >
+                <option value="center">center</option>
+                <option value="flex-start">flex-start</option>
+                <option value="flex-end">flex-end</option>
+                <option value="space-between">space-between</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1 text-[11px]">
+              <span className="text-[#A1A1AA]">align-items</span>
+              <select
+                value={toolbarLayout.alignItems}
+                onChange={(e) =>
+                  updateToolbarLayout({
+                    alignItems: e.target.value as ToolbarFlexConfig['alignItems'],
+                  })
+                }
+                className="px-2 py-1.5 bg-[#121216] border border-[#27272A] font-mono text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+              >
+                <option value="center">center</option>
+                <option value="flex-start">flex-start</option>
+                <option value="flex-end">flex-end</option>
+                <option value="stretch">stretch</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1 text-[11px]">
+              <span className="text-[#A1A1AA]">align-content</span>
+              <select
+                value={toolbarLayout.alignContent}
+                onChange={(e) =>
+                  updateToolbarLayout({
+                    alignContent: e.target.value as ToolbarFlexConfig['alignContent'],
+                  })
+                }
+                className="px-2 py-1.5 bg-[#121216] border border-[#27272A] font-mono text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+              >
+                <option value="center">center</option>
+                <option value="flex-start">flex-start</option>
+                <option value="space-between">space-between</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1 text-[11px]">
+              <span className="text-[#A1A1AA]">max-width (px)</span>
+              <input
+                type="number"
+                min={160}
+                max={1200}
+                value={toolbarLayout.maxWidthPx}
+                onChange={(e) =>
+                  updateToolbarLayout({
+                    maxWidthPx: Math.max(160, Math.min(1200, Number(e.target.value) || 340)),
+                  })
+                }
+                className="px-2 py-1.5 bg-[#121216] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums focus:outline-none focus:border-[#FAFAFA]"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 text-[11px]">
+              <span className="text-[#A1A1AA]">height (px)</span>
+              <input
+                type="number"
+                min={40}
+                max={360}
+                value={toolbarLayout.heightPx}
+                onChange={(e) =>
+                  updateToolbarLayout({
+                    heightPx: Math.max(40, Math.min(360, Number(e.target.value) || 120)),
+                  })
+                }
+                className="px-2 py-1.5 bg-[#121216] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums focus:outline-none focus:border-[#FAFAFA]"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 text-[11px]">
+              <span className="text-[#A1A1AA]">gap (px)</span>
+              <input
+                type="number"
+                min={0}
+                max={32}
+                value={toolbarLayout.gapPx}
+                onChange={(e) =>
+                  updateToolbarLayout({
+                    gapPx: Math.max(0, Math.min(32, Number(e.target.value) || 0)),
+                  })
+                }
+                className="px-2 py-1.5 bg-[#121216] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums focus:outline-none focus:border-[#FAFAFA]"
+              />
+            </label>
+
+            <div className="flex flex-col gap-1 text-[11px]">
+              <span className="text-[#A1A1AA]">Button Mode</span>
+              <label className="inline-flex items-center gap-1.5 py-1.5 px-2 bg-[#121216] border border-[#27272A] cursor-pointer text-xs text-[#FAFAFA]">
+                <input
+                  type="checkbox"
+                  checked={toolbarLayout.compactIconButtons}
+                  onChange={(e) =>
+                    updateToolbarLayout({ compactIconButtons: e.target.checked })
+                  }
+                  className="accent-[#FAFAFA]"
+                />
+                <span className="whitespace-nowrap">Compact Icons</span>
+              </label>
+            </div>
+          </div>
+
+          {/* Live Pure-Flex Container Preview */}
+          <div className="bg-[#09090B] border border-[#27272A] px-3 py-2">
+            <div className="flex items-center justify-between text-[11px] font-mono text-[#71717A] mb-1.5">
+              <span>Live Exported Toolbar Preview</span>
+              <span className="tabular-nums">
+                display: {toolbarLayout.display} · max-width: {toolbarLayout.maxWidthPx}px · height: {toolbarLayout.heightPx}px · gap: {toolbarLayout.gapPx}px
+              </span>
+            </div>
+            <div className="bg-[#121216] border border-[#18181B] px-2">
+              <div
+                style={{
+                  display: toolbarLayout.display,
+                  flexWrap: toolbarLayout.flexWrap,
+                  justifyContent: toolbarLayout.justifyContent,
+                  alignItems: toolbarLayout.alignItems,
+                  alignContent: toolbarLayout.alignContent,
+                  gap: `${toolbarLayout.gapPx}px`,
+                  width: '100%',
+                  maxWidth: `${toolbarLayout.maxWidthPx}px`,
+                  height: `${toolbarLayout.heightPx}px`,
+                  margin: '0 auto',
+                  boxSizing: 'border-box',
+                  overflowY: 'auto',
+                }}
+              >
+                {(['Grid', 'ASS', 'SRT', 'VTT', 'Lua', 'Py'] as const).map((tab, idx) => (
+                  <span
+                    key={tab}
+                    className={`inline-flex items-center justify-center px-2 h-6 text-[11px] whitespace-nowrap border ${
+                      idx === 0
+                        ? 'bg-[#FAFAFA] text-[#09090B] border-[#FAFAFA] font-semibold'
+                        : 'bg-[#18181B] text-[#FAFAFA] border-[#27272A]'
+                    }`}
+                  >
+                    {tab}
+                  </span>
+                ))}
+                <span className="inline-flex items-center h-[26px] w-[150px] px-2 text-[11px] bg-[#09090B] border border-[#27272A] text-[#71717A] whitespace-nowrap">
+                  Filter lines or tags...
+                </span>
+                <span className="inline-flex items-center h-[26px] px-2 font-mono text-[11px] bg-[#09090B] border border-[#27272A] text-[#FAFAFA] whitespace-nowrap">
+                  .ASS
+                </span>
+                {[
+                  { Icon: SlidersHorizontal, label: 'Props', primary: false },
+                  { Icon: Palette, label: 'Styles', primary: false },
+                  { Icon: FolderOpen, label: 'Open', primary: false },
+                  { Icon: Save, label: 'Save', primary: false },
+                  { Icon: Plus, label: 'Add', primary: false },
+                  { Icon: Columns2, label: 'Split', primary: false },
+                  { Icon: Sparkles, label: 'AI', primary: true },
+                ].map(({ Icon, label, primary }) => (
+                  <span
+                    key={label}
+                    title={label}
+                    className={`inline-flex items-center justify-center gap-1 h-[26px] whitespace-nowrap border text-[11px] ${
+                      toolbarLayout.compactIconButtons ? 'px-1.5 min-w-[28px]' : 'px-2'
+                    } ${
+                      primary
+                        ? 'bg-[#FAFAFA] text-[#09090B] border-[#FAFAFA]'
+                        : 'bg-[#18181B] text-[#FAFAFA] border-[#27272A]'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {!toolbarLayout.compactIconButtons && <span>{label}</span>}
+                  </span>
+                ))}
+              </div>
             </div>
           </div>
         </div>

@@ -1,3 +1,15 @@
+export interface ToolbarFlexConfig {
+  display: 'flex';
+  flexWrap: 'wrap' | 'nowrap';
+  justifyContent: 'center' | 'flex-start' | 'flex-end' | 'space-between';
+  alignItems: 'center' | 'flex-start' | 'flex-end' | 'stretch';
+  alignContent: 'center' | 'flex-start' | 'space-between';
+  gapPx: number;
+  maxWidthPx: number;
+  heightPx: number;
+  compactIconButtons: boolean;
+}
+
 export interface ExtensionBlueprintConfig {
   extensionSlug: string;
   displayName: string;
@@ -15,6 +27,7 @@ export interface ExtensionBlueprintConfig {
     vtt: boolean;
   };
   defaultRes: '1920x1080' | '1280x720';
+  toolbarLayout?: ToolbarFlexConfig;
 }
 
 export interface GeneratedExtensionFile {
@@ -24,10 +37,22 @@ export interface GeneratedExtensionFile {
   content: string;
 }
 
+export const DEFAULT_TOOLBAR_LAYOUT: ToolbarFlexConfig = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  justifyContent: 'center',
+  alignItems: 'center',
+  alignContent: 'center',
+  gapPx: 8,
+  maxWidthPx: 340,
+  heightPx: 120,
+  compactIconButtons: true,
+};
+
 export const DEFAULT_EXTENSION_CONFIG: ExtensionBlueprintConfig = {
-  extensionSlug: 'ass-karaoke-studio',
-  displayName: 'SubStation Alpha & Subtitle Studio',
-  publisher: 'broadcast-tools',
+  extensionSlug: 'ssa-karaoke-studio',
+  displayName: '.ASS Karaoke Studio',
+  publisher: 'sii-Mondev',
   ffmpegMode: 'on-demand-fetch',
   aiIntegration: 'vscode-lm-and-mcp',
   languages: {
@@ -41,10 +66,22 @@ export const DEFAULT_EXTENSION_CONFIG: ExtensionBlueprintConfig = {
     vtt: true,
   },
   defaultRes: '1920x1080',
+  toolbarLayout: DEFAULT_TOOLBAR_LAYOUT,
 };
 
 export function generateExtensionFiles(cfg: ExtensionBlueprintConfig): GeneratedExtensionFile[] {
   const pkgDeps: Record<string, string> = {};
+  const fixedSlug = 'ssa-karaoke-studio';
+  const fixedDisplayName = '.ASS Karaoke Studio';
+  const fixedPublisher = 'sii-Mondev';
+  const tl: ToolbarFlexConfig = {
+    ...DEFAULT_TOOLBAR_LAYOUT,
+    ...(cfg.toolbarLayout ?? {}),
+  };
+  const safeGap = Math.max(0, Math.min(32, Math.round(Number(tl.gapPx) || 0)));
+  const safeMaxWidth = Math.max(160, Math.min(1200, Math.round(Number(tl.maxWidthPx) || 340)));
+  const safeHeight = Math.max(40, Math.min(360, Math.round(Number(tl.heightPx) || 120)));
+  const compactIcons = tl.compactIconButtons !== false;
 
   const enabledExts: string[] = [];
   if (cfg.supportedFormats.ass) enabledExts.push('ass', 'ssa');
@@ -190,12 +227,12 @@ export function generateExtensionFiles(cfg: ExtensionBlueprintConfig): Generated
 
   const packageJson = JSON.stringify(
     {
-      name: cfg.extensionSlug,
-      displayName: cfg.displayName,
+      name: fixedSlug,
+      displayName: fixedDisplayName,
       description:
         'Three-pane SubStation Alpha (.ass), SRT, and WebVTT subtitle and karaoke editor with bundled FFmpeg media tracking and agentic Copilot tooling.',
-      version: '0.2.0',
-      publisher: cfg.publisher,
+      version: '0.2.1',
+      publisher: fixedPublisher,
       engines: { vscode: '^1.95.0' },
       categories: ['Formatters', 'Programming Languages', 'Other'],
       activationEvents: [
@@ -320,11 +357,36 @@ export function detectSubtitleFormat(fileName: string): SubtitleFormat {
   return 'ass';
 }
 
-export function parseTimeToMs(timeStr: string): number {
-  const m = /^(\\d+):(\\d{1,2}):(\\d{1,2})[.:,](\\d{1,3})$/.exec(timeStr.trim());
-  if (!m) return 0;
-  const ms = m[4].length === 3 ? Number(m[4]) : Number(m[4].padEnd(2, '0')) * 10;
-  return Number(m[1]) * 3600000 + Number(m[2]) * 60000 + Number(m[3]) * 1000 + ms;
+export function parseTimeToMs(timeStr: string, format: SubtitleFormat = 'ass'): number {
+  const cleaned = timeStr.trim();
+  const fullMatch = /^(\\d+):(\\d{1,2}):(\\d{1,2})[.:,](\\d{1,3})$/.exec(cleaned);
+  if (fullMatch) {
+    const fracRaw = fullMatch[4];
+    const ms =
+      format === 'ass'
+        ? fracRaw.length === 3
+          ? Number(fracRaw)
+          : Number(fracRaw) * 10
+        : Number(fracRaw.padEnd(3, '0').slice(0, 3));
+    return (
+      Number(fullMatch[1]) * 3600000 +
+      Number(fullMatch[2]) * 60000 +
+      Number(fullMatch[3]) * 1000 +
+      ms
+    );
+  }
+  const shortMatch = /^(\\d{1,2}):(\\d{1,2})[.,](\\d{1,3})$/.exec(cleaned);
+  if (shortMatch) {
+    const fracRaw = shortMatch[3];
+    const ms =
+      format === 'ass'
+        ? fracRaw.length === 3
+          ? Number(fracRaw)
+          : Number(fracRaw) * 10
+        : Number(fracRaw.padEnd(3, '0').slice(0, 3));
+    return Number(shortMatch[1]) * 60000 + Number(shortMatch[2]) * 1000 + ms;
+  }
+  return 0;
 }
 
 export function formatMsToAssTime(ms: number): string {
@@ -348,6 +410,7 @@ import { EditorContextStore, formatMsToAssTime } from './editorContextStore';
 
 export function activate(context: vscode.ExtensionContext): void {
   const mediaService = new FfmpegMediaService(context);
+  context.subscriptions.push(mediaService);
   const contextStore = new EditorContextStore();
 
   context.subscriptions.push(
@@ -437,12 +500,21 @@ export function deactivate(): void {}
   const ffmpegServiceTs = `import * as vscode from 'vscode';
 import * as path from 'path';
 import * as cp from 'child_process';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
+import * as http from 'http';
 import * as https from 'https';
 
 const CUSTOM_FFMPEG_KEY = 'assStudio.customFfmpegPath';
 const CUSTOM_FFPROBE_KEY = 'assStudio.customFfprobePath';
 const ALLOW_AUTO_FETCH = ${cfg.ffmpegMode === 'on-demand-fetch' ? 'true' : 'false'};
+
+export class FfmpegCancelledError extends Error {
+  constructor(message = 'Operation cancelled by user.') {
+    super(message);
+    this.name = 'FfmpegCancelledError';
+  }
+}
 
 export interface MediaInspection {
   durationSec: number;
@@ -458,15 +530,163 @@ export interface ResolvedFfmpegBinaries {
   source: 'system' | 'cached' | 'custom';
 }
 
-export class FfmpegMediaService {
+export class FfmpegMediaService implements vscode.Disposable {
   private readonly cacheDir: string;
   private readonly binDir: string;
+  private streamServer: http.Server | null = null;
+  private streamPort = 0;
+  private readonly streamTokens = new Map<string, string>();
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.cacheDir = path.join(context.globalStorageUri.fsPath, 'media-cache');
     this.binDir = path.join(context.globalStorageUri.fsPath, 'bin');
     fs.mkdirSync(this.cacheDir, { recursive: true });
     fs.mkdirSync(this.binDir, { recursive: true });
+  }
+
+  public dispose(): void {
+    if (this.streamServer) {
+      this.streamServer.close();
+      this.streamServer = null;
+    }
+    this.streamTokens.clear();
+  }
+
+  private getMimeType(filePath: string): string {
+    switch (path.extname(filePath).toLowerCase()) {
+      case '.mp4':
+      case '.m4v':
+        return 'video/mp4';
+      case '.webm':
+        return 'video/webm';
+      case '.mov':
+        return 'video/quicktime';
+      case '.mp3':
+        return 'audio/mpeg';
+      case '.flac':
+        return 'audio/flac';
+      case '.wav':
+        return 'audio/wav';
+      case '.aac':
+        return 'audio/aac';
+      case '.ogg':
+      case '.opus':
+        return 'audio/ogg';
+      default:
+        return 'application/octet-stream';
+    }
+  }
+
+  private async ensureStreamServer(): Promise<number> {
+    if (this.streamServer && this.streamPort > 0) {
+      return this.streamPort;
+    }
+    return new Promise((resolve, reject) => {
+      const server = http.createServer((req, res) => {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Range');
+        if (req.method === 'OPTIONS') {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+
+        const cleanPath = (req.url || '').split('?')[0];
+        const match = /^\\/media\\/([a-f0-9]+)$/i.exec(cleanPath);
+        const filePath = match ? this.streamTokens.get(match[1]) : undefined;
+        if (!filePath || !fs.existsSync(filePath)) {
+          res.writeHead(404);
+          res.end('Media not found');
+          return;
+        }
+
+        const stat = fs.statSync(filePath);
+        const size = stat.size;
+        const mime = this.getMimeType(filePath);
+        const rangeHeader = req.headers.range;
+
+        if (rangeHeader) {
+          const rangeMatch = /^bytes=(\\d*)-(\\d*)$/i.exec(rangeHeader.trim());
+          if (!rangeMatch) {
+            res.writeHead(416, { 'Content-Range': \`bytes */\${size}\` });
+            res.end();
+            return;
+          }
+          const startStr = rangeMatch[1];
+          const endStr = rangeMatch[2];
+          let start = 0;
+          let end = size - 1;
+          if (startStr === '' && endStr !== '') {
+            const suffix = Number(endStr);
+            start = Math.max(0, size - suffix);
+          } else {
+            start = Number(startStr || 0);
+            if (endStr !== '') {
+              end = Math.min(size - 1, Number(endStr));
+            }
+          }
+
+          if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start > end || end >= size) {
+            res.writeHead(416, { 'Content-Range': \`bytes */\${size}\` });
+            res.end();
+            return;
+          }
+
+          res.writeHead(206, {
+            'Content-Range': \`bytes \${start}-\${end}/\${size}\`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(end - start + 1),
+            'Content-Type': mime,
+            'Cache-Control': 'no-store',
+          });
+          if (req.method === 'HEAD') {
+            res.end();
+            return;
+          }
+          const stream = fs.createReadStream(filePath, { start, end });
+          stream.on('error', () => res.destroy());
+          stream.pipe(res);
+          return;
+        }
+
+        res.writeHead(200, {
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(size),
+          'Content-Type': mime,
+          'Cache-Control': 'no-store',
+        });
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+        const stream = fs.createReadStream(filePath);
+        stream.on('error', () => res.destroy());
+        stream.pipe(res);
+      });
+
+      server.on('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        if (!addr || typeof addr === 'string') {
+          reject(new Error('Failed to bind local media stream server.'));
+          return;
+        }
+        this.streamServer = server;
+        this.streamPort = addr.port;
+        resolve(this.streamPort);
+      });
+    });
+  }
+
+  public async getStreamUri(filePath: string): Promise<string> {
+    const port = await this.ensureStreamServer();
+    const token = crypto.randomBytes(16).toString('hex');
+    this.streamTokens.set(token, filePath);
+    const external = await vscode.env.asExternalUri(
+      vscode.Uri.parse(\`http://127.0.0.1:\${port}/media/\${token}\`)
+    );
+    return external.toString();
   }
 
   private exeName(base: 'ffmpeg' | 'ffprobe'): string {
@@ -779,63 +999,216 @@ export class FfmpegMediaService {
     return null;
   }
 
-  public async prepareMediaForWebview(filePath: string): Promise<MediaInspection | null> {
+  private buildCacheKey(filePath: string, preferFormat: 'mp4' | 'webm'): string {
+    const resolved = path.resolve(filePath);
+    const stat = fs.statSync(resolved);
+    return crypto
+      .createHash('sha256')
+      .update(\`\${resolved}:\${stat.size}:\${stat.mtimeMs}:\${preferFormat}\`)
+      .digest('hex')
+      .slice(0, 16);
+  }
+
+  public async prepareMediaForWebview(
+    filePath: string,
+    preferFormat: 'mp4' | 'webm' = 'mp4'
+  ): Promise<MediaInspection | null> {
     const bins = await this.ensureBinaries(true);
     if (!bins) return null;
 
     const { ffmpeg, ffprobe } = bins;
-    const probeJson = await this.execProcess(ffprobe, [
-      '-v', 'quiet',
-      '-print_format', 'json',
-      '-show_format',
-      '-show_streams',
-      filePath,
-    ]);
-    const metadata = JSON.parse(probeJson);
-    const durationSec = Number(metadata.format?.duration || 0);
-    const videoStream = metadata.streams?.find((s: { codec_type: string }) => s.codec_type === 'video');
+    return vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: \`Subtitle Studio: Preparing \${path.basename(filePath)}\`,
+        cancellable: true,
+      },
+      async (progress, token) => {
+        if (token.isCancellationRequested) {
+          throw new FfmpegCancelledError();
+        }
+        progress.report({ message: 'Probing media streams with ffprobe...' });
+        const probeJson = await this.execProcess(
+          ffprobe,
+          [
+            '-v', 'error',
+            '-print_format', 'json',
+            '-show_format',
+            '-show_streams',
+            filePath,
+          ],
+          token
+        );
 
-    const ext = path.extname(filePath).toLowerCase();
-    let playablePath = filePath;
-    if (ext === '.mkv' || ext === '.avi' || ext === '.ts') {
-      const targetMp4 = path.join(this.cacheDir, \`\${path.basename(filePath, ext)}.mp4\`);
-      if (!fs.existsSync(targetMp4)) {
-        await this.execProcess(ffmpeg, [
-          '-y', '-i', filePath,
-          '-c:v', 'copy',
-          '-c:a', 'aac',
-          '-movflags', '+faststart',
-          targetMp4,
-        ]);
+        let metadata: {
+          format?: { duration?: string };
+          streams?: Array<{ codec_type?: string; codec_name?: string; pix_fmt?: string; width?: number; height?: number }>;
+        };
+        try {
+          metadata = JSON.parse(probeJson);
+        } catch {
+          throw new Error('FFprobe returned malformed stream metadata.');
+        }
+
+        const streams = metadata.streams ?? [];
+        const durationSec = Number(metadata.format?.duration || 0);
+        const videoStream = streams.find((s) => s.codec_type === 'video');
+        const audioStream = streams.find((s) => s.codec_type === 'audio');
+
+        const ext = path.extname(filePath).toLowerCase();
+        const needsRemux = preferFormat === 'webm' || ext === '.mkv' || ext === '.avi' || ext === '.ts';
+        let playablePath = filePath;
+
+        if (needsRemux) {
+          const hash = this.buildCacheKey(filePath, preferFormat);
+          const targetExt = preferFormat === 'webm' ? 'webm' : 'mp4';
+          const targetFile = path.join(this.cacheDir, \`\${hash}.\${targetExt}\`);
+          const tmpFile = path.join(this.cacheDir, \`\${hash}.tmp.\${targetExt}\`);
+
+          const hasValidCache = fs.existsSync(targetFile) && fs.statSync(targetFile).size > 0;
+          if (!hasValidCache) {
+            progress.report({
+              message:
+                preferFormat === 'webm'
+                  ? 'Transcoding WebM compatibility fallback...'
+                  : 'Remuxing MKV container & normalizing audio...',
+            });
+            const args: string[] = [
+              '-y', '-nostats', '-loglevel', 'error',
+              '-i', filePath,
+              '-map', '0:v:0?',
+              '-map', '0:a:0?',
+              '-sn', '-dn',
+            ];
+
+            if (preferFormat === 'webm') {
+              if (videoStream) {
+                args.push('-c:v', 'libvpx', '-crf', '24', '-b:v', '2M', '-deadline', 'realtime');
+              } else {
+                args.push('-vn');
+              }
+              if (audioStream) {
+                args.push('-c:a', 'libvorbis', '-ac', '2', '-q:a', '4');
+              } else {
+                args.push('-an');
+              }
+            } else {
+              if (videoStream) {
+                const canCopyH264 =
+                  videoStream.codec_name === 'h264' &&
+                  (videoStream.pix_fmt === 'yuv420p' || videoStream.pix_fmt === 'yuvj420p');
+                if (canCopyH264) {
+                  args.push('-c:v', 'copy');
+                } else {
+                  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p');
+                }
+              } else {
+                args.push('-vn');
+              }
+              if (audioStream) {
+                args.push('-c:a', 'aac', '-ac', '2', '-b:a', '192k');
+              } else {
+                args.push('-an');
+              }
+              args.push('-movflags', '+faststart');
+            }
+
+            args.push(tmpFile);
+            try {
+              await this.execProcess(ffmpeg, args, token);
+              if (!fs.existsSync(tmpFile) || fs.statSync(tmpFile).size === 0) {
+                throw new Error('FFmpeg produced an empty output container.');
+              }
+              fs.renameSync(tmpFile, targetFile);
+            } catch (err) {
+              try {
+                if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+              } catch {
+                // ignore cleanup failure
+              }
+              throw err;
+            }
+          }
+          playablePath = targetFile;
+        }
+
+        progress.report({ message: 'Extracting 8 kHz mono PCM waveform...' });
+        const waveformPeaks = await this.extractPcmPeaks(
+          ffmpeg,
+          filePath,
+          Boolean(audioStream),
+          600,
+          token
+        );
+        return {
+          durationSec,
+          width: Number(videoStream?.width || ${cfg.defaultRes.split('x')[0]}),
+          height: Number(videoStream?.height || ${cfg.defaultRes.split('x')[1]}),
+          playableUri: playablePath,
+          waveformPeaks,
+        };
       }
-      playablePath = targetMp4;
-    }
-
-    const waveformPeaks = await this.extractPcmPeaks(ffmpeg, filePath, 600);
-    return {
-      durationSec,
-      width: Number(videoStream?.width || ${cfg.defaultRes.split('x')[0]}),
-      height: Number(videoStream?.height || ${cfg.defaultRes.split('x')[1]}),
-      playableUri: playablePath,
-      waveformPeaks,
-    };
+    );
   }
 
-  private async extractPcmPeaks(ffmpeg: string, filePath: string, bucketCount: number): Promise<number[]> {
+  private async extractPcmPeaks(
+    ffmpeg: string,
+    filePath: string,
+    hasAudio: boolean,
+    bucketCount: number,
+    token?: vscode.CancellationToken
+  ): Promise<number[]> {
+    if (!hasAudio) {
+      return new Array<number>(bucketCount).fill(0);
+    }
     return new Promise((resolve, reject) => {
+      if (token?.isCancellationRequested) {
+        reject(new FfmpegCancelledError('Waveform extraction cancelled by user.'));
+        return;
+      }
+
       const proc = cp.spawn(ffmpeg, [
+        '-nostats',
+        '-loglevel', 'error',
         '-i', filePath,
+        '-map', '0:a:0?',
+        '-vn', '-sn', '-dn',
         '-ac', '1',
         '-ar', '8000',
         '-f', 's16le',
         'pipe:1',
       ]);
       const chunks: Buffer[] = [];
+      const errChunks: Buffer[] = [];
+      let cancelled = false;
+      const cancelSub = token?.onCancellationRequested(() => {
+        cancelled = true;
+        proc.kill('SIGTERM');
+      });
+
       proc.stdout.on('data', (d: Buffer) => chunks.push(d));
-      proc.on('error', reject);
-      proc.on('close', () => {
+      proc.stderr.on('data', (d: Buffer) => errChunks.push(d));
+      proc.on('error', (err) => {
+        cancelSub?.dispose();
+        reject(err);
+      });
+      proc.on('close', (code) => {
+        cancelSub?.dispose();
+        if (cancelled) {
+          reject(new FfmpegCancelledError('Waveform extraction cancelled by user.'));
+          return;
+        }
+        const msg = Buffer.concat(errChunks).toString('utf8').trim();
+        if (code !== 0) {
+          reject(new Error(msg || \`FFmpeg PCM extraction exited with code \${code}\`));
+          return;
+        }
         const pcm = Buffer.concat(chunks);
         const samples = Math.floor(pcm.length / 2);
+        if (samples === 0) {
+          resolve(new Array<number>(bucketCount).fill(0));
+          return;
+        }
         const step = Math.max(1, Math.floor(samples / bucketCount));
         const peaks: number[] = [];
         for (let i = 0; i < samples; i += step) {
@@ -851,11 +1224,48 @@ export class FfmpegMediaService {
     });
   }
 
-  private execProcess(cmd: string, args: string[]): Promise<string> {
+  private execProcess(
+    cmd: string,
+    args: string[],
+    token?: vscode.CancellationToken
+  ): Promise<string> {
     return new Promise((resolve, reject) => {
-      cp.execFile(cmd, args, { maxBuffer: 1024 * 1024 * 16 }, (err, stdout) => {
-        if (err) reject(err);
-        else resolve(stdout);
+      if (token?.isCancellationRequested) {
+        reject(new FfmpegCancelledError());
+        return;
+      }
+      const proc = cp.spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const outChunks: Buffer[] = [];
+      const errChunks: Buffer[] = [];
+      let totalOut = 0;
+      const maxOutBytes = 1024 * 1024 * 16;
+      let cancelled = false;
+      const cancelSub = token?.onCancellationRequested(() => {
+        cancelled = true;
+        proc.kill('SIGTERM');
+      });
+
+      proc.stdout.on('data', (d: Buffer) => {
+        totalOut += d.length;
+        if (totalOut <= maxOutBytes) outChunks.push(d);
+      });
+      proc.stderr.on('data', (d: Buffer) => errChunks.push(d));
+      proc.on('error', (err) => {
+        cancelSub?.dispose();
+        reject(err);
+      });
+      proc.on('close', (code) => {
+        cancelSub?.dispose();
+        if (cancelled) {
+          reject(new FfmpegCancelledError());
+          return;
+        }
+        const stderr = Buffer.concat(errChunks).toString('utf8').trim();
+        if (code !== 0) {
+          reject(new Error(stderr || \`\${path.basename(cmd)} exited with code \${code}\`));
+          return;
+        }
+        resolve(Buffer.concat(outChunks).toString('utf8'));
       });
     });
   }
@@ -865,7 +1275,7 @@ export class FfmpegMediaService {
   const editorProviderTs = `import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
-import { FfmpegMediaService } from './ffmpegService';
+import { FfmpegCancelledError, FfmpegMediaService } from './ffmpegService';
 import { EditorContextStore, detectSubtitleFormat } from './editorContextStore';
 
 const PRESET_LIBRARY_KEY = 'assStudio.presetStyles';
@@ -874,6 +1284,106 @@ const DEFAULT_PRESET_STYLES = [
   'Style: TopCreditsMono,JetBrains Mono,34,&H00E4E4E7,&H003F3F46,&H0009090B,&H8009090B,0,0,0,0,100,100,1.5,0,1,2,0,8,48,48,40,1',
   'Style: DialogueClean,Public Sans,52,&H00FAFAFA,&H0071717A,&H0009090B,&H99000000,0,0,0,0,100,100,0,0,1,2.5,1.5,2,60,60,54,1',
 ];
+
+function clampNum(val: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function cleanStyleText(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const cleaned = val.replace(/[,\\r\\n]+/g, ' ').trim();
+  return cleaned || fallback;
+}
+
+function cleanAssColor(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const upper = val.trim().toUpperCase();
+  if (/^&H[0-9A-F]{6,8}&?$/.test(upper)) {
+    const hex = upper.replace(/^&H/, '').replace(/&$/, '').padStart(8, '0').slice(-8);
+    return \`&H\${hex}\`;
+  }
+  return fallback;
+}
+
+function normalizeStyleEntry(input: unknown): string | null {
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return null;
+    const body = trimmed.replace(/^Style:\\s*/i, '');
+    const p = body.split(',').map((s) => s.trim());
+    if (!p[0]) return null;
+    return 'Style: ' + [
+      cleanStyleText(p[0], 'Default'),
+      cleanStyleText(p[1], 'Plus Jakarta Sans'),
+      clampNum(p[2], 48, 6, 300),
+      cleanAssColor(p[3], '&H00FAFAFA'),
+      cleanAssColor(p[4], '&H0052525B'),
+      cleanAssColor(p[5], '&H0009090B'),
+      cleanAssColor(p[6], '&H8009090B'),
+      p[7] === '-1' || p[7] === '1' ? -1 : 0,
+      p[8] === '-1' || p[8] === '1' ? -1 : 0,
+      p[9] === '-1' || p[9] === '1' ? -1 : 0,
+      p[10] === '-1' || p[10] === '1' ? -1 : 0,
+      clampNum(p[11], 100, 1, 1000),
+      clampNum(p[12], 100, 1, 1000),
+      clampNum(p[13], 0, -50, 200),
+      clampNum(p[14], 0, -360, 360),
+      Math.round(clampNum(p[15], 1, 1, 3)) === 3 ? 3 : 1,
+      clampNum(p[16], 2, 0, 50),
+      clampNum(p[17], 0, 0, 50),
+      Math.round(clampNum(p[18], 2, 1, 9)),
+      Math.round(clampNum(p[19], 20, 0, 2000)),
+      Math.round(clampNum(p[20], 20, 0, 2000)),
+      Math.round(clampNum(p[21], 24, 0, 2000)),
+      Math.round(clampNum(p[22], 1, 0, 255)),
+    ].join(',');
+  }
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const s = input as Record<string, unknown>;
+    if (typeof s.name !== 'string' || !s.name.trim()) return null;
+    return 'Style: ' + [
+      cleanStyleText(s.name, 'Default'),
+      cleanStyleText(s.fontname, 'Plus Jakarta Sans'),
+      clampNum(s.fontsize, 48, 6, 300),
+      cleanAssColor(s.primaryColour, '&H00FAFAFA'),
+      cleanAssColor(s.secondaryColour, '&H0052525B'),
+      cleanAssColor(s.outlineColour, '&H0009090B'),
+      cleanAssColor(s.backColour, '&H8009090B'),
+      s.bold ? -1 : 0,
+      s.italic ? -1 : 0,
+      s.underline ? -1 : 0,
+      s.strikeOut ? -1 : 0,
+      clampNum(s.scaleX, 100, 1, 1000),
+      clampNum(s.scaleY, 100, 1, 1000),
+      clampNum(s.spacing, 0, -50, 200),
+      clampNum(s.angle, 0, -360, 360),
+      Math.round(clampNum(s.borderStyle, 1, 1, 3)) === 3 ? 3 : 1,
+      clampNum(s.outline, 2, 0, 50),
+      clampNum(s.shadow, 0, 0, 50),
+      Math.round(clampNum(s.alignment, 2, 1, 9)),
+      Math.round(clampNum(s.marginL, 20, 0, 2000)),
+      Math.round(clampNum(s.marginR, 20, 0, 2000)),
+      Math.round(clampNum(s.marginV, 24, 0, 2000)),
+      Math.round(clampNum(s.encoding, 1, 0, 255)),
+    ].join(',');
+  }
+  return null;
+}
+
+function normalizeStyleList(raw: unknown, fallbackToDefaults = false): string[] {
+  if (!Array.isArray(raw)) {
+    return fallbackToDefaults ? [...DEFAULT_PRESET_STYLES] : [];
+  }
+  const normalized = raw
+    .map(normalizeStyleEntry)
+    .filter((entry): entry is string => entry !== null);
+  if (normalized.length === 0 && fallbackToDefaults) {
+    return [...DEFAULT_PRESET_STYLES];
+  }
+  return normalized;
+}
 
 export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProvider {
   constructor(
@@ -908,10 +1418,11 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
     };
 
     const syncLibraryToWebview = () => {
-      const library = this.context.globalState.get<string[]>(
+      const stored = this.context.globalState.get<unknown>(
         PRESET_LIBRARY_KEY,
         DEFAULT_PRESET_STYLES
       );
+      const library = normalizeStyleList(stored, true);
       webviewPanel.webview.postMessage({
         type: 'styleLibraryLoaded',
         styles: library,
@@ -930,6 +1441,30 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
       }
     });
 
+    let lastMediaPath: string | null = null;
+    let fallbackAttempted = false;
+
+    const loadMediaIntoWebview = async (filePath: string, preferFormat: 'mp4' | 'webm') => {
+      const mediaDirUri = vscode.Uri.file(path.dirname(filePath));
+      const existingRoots = webviewPanel.webview.options.localResourceRoots ?? [];
+      if (!existingRoots.some((r) => r.fsPath.toLowerCase() === mediaDirUri.fsPath.toLowerCase())) {
+        webviewPanel.webview.options = {
+          ...webviewPanel.webview.options,
+          localResourceRoots: [...existingRoots, mediaDirUri],
+        };
+      }
+      const info = await this.mediaService.prepareMediaForWebview(filePath, preferFormat);
+      if (!info) return;
+      const streamUri = await this.mediaService.getStreamUri(info.playableUri);
+      webviewPanel.webview.postMessage({
+        type: 'mediaLoaded',
+        mediaUri: streamUri,
+        fileName: path.basename(filePath),
+        waveformPeaks: info.waveformPeaks,
+        durationSec: info.durationSec,
+      });
+    };
+
     webviewPanel.webview.onDidReceiveMessage(async (msg) => {
       if (msg.type === 'ready') {
         syncDocumentToWebview();
@@ -943,18 +1478,26 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
           selectedEndMs: msg.selectedEndMs ?? null,
         });
       } else if (msg.type === 'saveStyleLibrary' && Array.isArray(msg.styles)) {
-        await this.context.globalState.update(PRESET_LIBRARY_KEY, msg.styles);
+        const sanitized = normalizeStyleList(msg.styles, false);
+        await this.context.globalState.update(PRESET_LIBRARY_KEY, sanitized);
       } else if (msg.type === 'exportStyleLibrary') {
         const uri = await vscode.window.showSaveDialog({
           defaultUri: vscode.Uri.file('ass-preset-styles.json'),
           filters: { JSON: ['json'] },
         });
         if (uri) {
-          const library = this.context.globalState.get<string[]>(
-            PRESET_LIBRARY_KEY,
-            DEFAULT_PRESET_STYLES
-          );
-          fs.writeFileSync(uri.fsPath, JSON.stringify(library, null, 2), 'utf8');
+          try {
+            const stored = this.context.globalState.get<unknown>(
+              PRESET_LIBRARY_KEY,
+              DEFAULT_PRESET_STYLES
+            );
+            const library = normalizeStyleList(stored, true);
+            fs.writeFileSync(uri.fsPath, JSON.stringify(library, null, 2), 'utf8');
+          } catch (err) {
+            vscode.window.showErrorMessage(
+              \`Could not export style library: \${err instanceof Error ? err.message : String(err)}\`
+            );
+          }
         }
       } else if (msg.type === 'importStyleLibrary') {
         const picked = await vscode.window.showOpenDialog({
@@ -962,19 +1505,68 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
           filters: { JSON: ['json'] },
         });
         if (picked?.[0]) {
-          const imported = JSON.parse(fs.readFileSync(picked[0].fsPath, 'utf8'));
-          if (Array.isArray(imported)) {
+          try {
+            const rawJson = fs.readFileSync(picked[0].fsPath, 'utf8');
+            const parsed = JSON.parse(rawJson);
+            if (!Array.isArray(parsed)) {
+              vscode.window.showErrorMessage(
+                'Invalid style library file: expected a JSON array of ASS style entries.'
+              );
+              return;
+            }
+            const validStyles = normalizeStyleList(parsed, false);
+            if (validStyles.length === 0) {
+              vscode.window.showErrorMessage(
+                'No valid ASS styles found in the selected JSON file.'
+              );
+              return;
+            }
             webviewPanel.webview.postMessage({
               type: 'mergeImportedStyles',
-              styles: imported,
+              styles: validStyles,
             });
+            vscode.window.showInformationMessage(
+              \`Imported \${validStyles.length} style(s) into Preset Style Library.\`
+            );
+          } catch (err) {
+            vscode.window.showErrorMessage(
+              \`Could not import style library JSON: \${err instanceof Error ? err.message : String(err)}\`
+            );
           }
         }
       } else if (msg.type === 'openRawSplit') {
         await vscode.commands.executeCommand('assStudio.openRawSplit');
       } else if (msg.type === 'askCopilot') {
         await vscode.commands.executeCommand('assStudio.sendToCopilotChat');
-      } else if (msg.type === 'updateSubtitleContent') {
+      } else if (msg.type === 'openSubtitleFile') {
+        const picked = await vscode.window.showOpenDialog({
+          canSelectMany: false,
+          filters: { Subtitles: ['ass', 'ssa', 'srt', 'vtt'] },
+        });
+        if (picked?.[0]) {
+          await vscode.commands.executeCommand('vscode.openWith', picked[0], 'assStudio.editor');
+        }
+      } else if (msg.type === 'saveSubtitleFile') {
+        try {
+          if (typeof msg.content === 'string' && msg.content !== document.getText()) {
+            const edit = new vscode.WorkspaceEdit();
+            const fullRange = new vscode.Range(
+              document.positionAt(0),
+              document.positionAt(document.getText().length)
+            );
+            edit.replace(document.uri, fullRange, msg.content);
+            await vscode.workspace.applyEdit(edit);
+          }
+          const saved = await document.save();
+          if (saved) {
+            vscode.window.showInformationMessage(\`Saved \${path.basename(document.fileName)}\`);
+          }
+        } catch (err) {
+          vscode.window.showErrorMessage(
+            \`Could not save subtitle file: \${err instanceof Error ? err.message : String(err)}\`
+          );
+        }
+      } else if (msg.type === 'updateSubtitleContent' && typeof msg.content === 'string') {
         const edit = new vscode.WorkspaceEdit();
         const fullRange = new vscode.Range(
           document.positionAt(0),
@@ -985,21 +1577,33 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
       } else if (msg.type === 'openMediaDialog') {
         const picked = await vscode.window.showOpenDialog({
           canSelectMany: false,
-          filters: { Media: ['mkv', 'mp4', 'webm', 'flac', 'mp3', 'wav', 'aac'] },
+          filters: { Media: ['mkv', 'mp4', 'webm', 'avi', 'ts', 'mov', 'flac', 'mp3', 'wav', 'aac', 'opus'] },
         });
         if (picked?.[0]) {
+          lastMediaPath = picked[0].fsPath;
+          fallbackAttempted = false;
           try {
-            const info = await this.mediaService.prepareMediaForWebview(picked[0].fsPath);
-            if (!info) return;
-            webviewPanel.webview.postMessage({
-              type: 'mediaLoaded',
-              mediaUri: webviewPanel.webview.asWebviewUri(vscode.Uri.file(info.playableUri)).toString(),
-              waveformPeaks: info.waveformPeaks,
-              durationSec: info.durationSec,
-            });
+            await loadMediaIntoWebview(lastMediaPath, 'mp4');
           } catch (err) {
+            if (err instanceof FfmpegCancelledError) {
+              vscode.window.showInformationMessage('Media preparation cancelled.');
+            } else {
+              vscode.window.showErrorMessage(
+                \`Could not load media: \${err instanceof Error ? err.message : String(err)}\`
+              );
+            }
+          }
+        }
+      } else if (msg.type === 'requestWebmFallback' && lastMediaPath && !fallbackAttempted) {
+        fallbackAttempted = true;
+        try {
+          await loadMediaIntoWebview(lastMediaPath, 'webm');
+        } catch (err) {
+          if (err instanceof FfmpegCancelledError) {
+            vscode.window.showInformationMessage('WebM fallback cancelled.');
+          } else {
             vscode.window.showErrorMessage(
-              \`Could not load media: \${err instanceof Error ? err.message : String(err)}\`
+              \`WebM fallback failed: \${err instanceof Error ? err.message : String(err)}\`
             );
           }
         }
@@ -1072,8 +1676,8 @@ function extractCueSummaries(raw: string, format: 'ass' | 'srt' | 'vtt'): Parsed
         layer: Number(parts[0]) || 0,
         start,
         end,
-        startMs: parseTimeToMs(start),
-        endMs: parseTimeToMs(end),
+        startMs: parseTimeToMs(start, 'ass'),
+        endMs: parseTimeToMs(end, 'ass'),
         text: parts.slice(9).join(','),
       });
     }
@@ -1093,8 +1697,8 @@ function extractCueSummaries(raw: string, format: 'ass' | 'srt' | 'vtt'): Parsed
       layer: 0,
       start: startRaw,
       end: endRaw,
-      startMs: parseTimeToMs(startRaw),
-      endMs: parseTimeToMs(endRaw),
+      startMs: parseTimeToMs(startRaw, format),
+      endMs: parseTimeToMs(endRaw, format),
       text: lines.slice(arrowIdx + 1).join('\\\\N'),
     });
   }
@@ -1280,10 +1884,21 @@ export function registerSubtitleLanguageTools(
           ]);
         }
 
-        const totalCs = Math.max(10, Math.round((cue.endMs - cue.startMs) / 10));
+        const cueDurationMs = cue.endMs - cue.startMs;
+        if (!Number.isFinite(cueDurationMs) || cueDurationMs <= 0) {
+          return new vscode.LanguageModelToolResult([
+            new vscode.LanguageModelTextPart(
+              \`Dialogue line \${targetLine} has invalid or zero duration (\${cue.start} -> \${cue.end}).\`
+            ),
+          ]);
+        }
+
+        const safeMode: 'k' | 'kf' | 'ko' =
+          mode === 'k' || mode === 'ko' || mode === 'kf' ? mode : 'kf';
+        const totalCs = Math.max(1, Math.round(cueDurationMs / 10));
         const stripped = cue.text.replace(/\\{[^}]*\\}/g, '').trim();
         const words = syllables?.length
-          ? syllables.map((s) => s.text)
+          ? syllables.map((s) => String(s?.text ?? '').trim()).filter(Boolean)
           : stripped.split(/\\s+/).filter(Boolean);
 
         if (words.length === 0) {
@@ -1292,21 +1907,50 @@ export function registerSubtitleLanguageTools(
           ]);
         }
 
-        const perWord = Math.max(10, Math.floor(totalCs / words.length));
-        const remainder = totalCs - perWord * words.length;
+        const rawInputs = words.map((_, idx) => {
+          const val = syllables?.[idx]?.cs;
+          if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+            return Math.min(totalCs, Math.max(1, Math.round(val)));
+          }
+          return null;
+        });
+        const specifiedSum = rawInputs.reduce<number>((acc, v) => acc + (v ?? 0), 0);
+        const unspecifiedCount = rawInputs.filter((v) => v === null).length;
+        const fallbackWeight =
+          unspecifiedCount > 0
+            ? Math.max(1, Math.round(Math.max(unspecifiedCount, totalCs - specifiedSum) / unspecifiedCount))
+            : 1;
+        const weights = rawInputs.map((v) => v ?? fallbackWeight);
+
+        let durationsCs: number[];
+        if (totalCs < words.length) {
+          durationsCs = words.map((_, idx) => (idx < totalCs ? 1 : 0));
+        } else {
+          const weightSum = weights.reduce((a, b) => a + b, 0) || words.length;
+          const remaining = totalCs - words.length;
+          const exactExtras = weights.map((w) => (w / weightSum) * remaining);
+          const floors = exactExtras.map((x) => Math.floor(x));
+          let deficit = remaining - floors.reduce((a, b) => a + b, 0);
+          const ranked = exactExtras
+            .map((x, idx) => ({ idx, rem: x - floors[idx] }))
+            .sort((a, b) => b.rem - a.rem);
+          for (let r = 0; r < deficit; r++) {
+            floors[ranked[r % ranked.length].idx] += 1;
+          }
+          durationsCs = floors.map((extra) => 1 + extra);
+        }
+
         const tagged = words
-          .map((w, idx) => {
-            const cs = syllables?.[idx]?.cs ?? perWord + (idx === words.length - 1 ? remainder : 0);
-            return \`{\\\\\${mode}\${cs}}\${w}\`;
-          })
+          .map((w, idx) => \`{\\\\\${safeMode}\${durationsCs[idx]}}\${w}\`)
           .join(' ');
 
         const nextRaw = patchAssLines(doc.getText(), [{ lineNumber: targetLine, text: tagged }]);
         await applyDocumentReplacement(doc, nextRaw);
 
+        const actualSumCs = durationsCs.reduce((a, b) => a + b, 0);
         return new vscode.LanguageModelToolResult([
           new vscode.LanguageModelTextPart(
-            \`Synchronized line \${targetLine} (\${totalCs}cs total) with \\\\\${mode} tags: \${tagged}\`
+            \`Synchronized line \${targetLine} (\${actualSumCs}cs exact total) with \\\\\${safeMode} tags: \${tagged}\`
           ),
         ]);
       },
@@ -1383,10 +2027,10 @@ export function registerSubtitleLanguageTools(
   <link rel="stylesheet" href="{{STYLE_URI}}" />
 </head>
 <body>
-  <div class="workbench">
+  <div id="workbenchGrid" class="workbench">
     <section class="pane pane-video">
       <header class="pane-header">
-        <span>Video Preview</span>
+        <span>Video Preview <span id="mediaStatus" class="mono"></span></span>
         <button id="loadMediaBtn" type="button">Load Media</button>
       </header>
       <div class="video-stage">
@@ -1394,31 +2038,78 @@ export function registerSubtitleLanguageTools(
         <div id="subtitleOverlay" class="subtitle-overlay"></div>
       </div>
       <div class="transport">
+        <button id="prevLineBtn" type="button" class="btn-secondary" title="Select previous subtitle line and jump to start">Prev line</button>
+        <button id="playCurrentLineBtn" type="button" class="btn-secondary" title="Play selected subtitle line and pause at end">Play current line</button>
         <button id="playBtn" type="button">Play</button>
+        <button id="nextLineBtn" type="button" class="btn-secondary" title="Select next subtitle line and jump to start">Next line</button>
         <input id="seeker" type="range" min="0" max="100" step="0.01" value="0" />
         <span id="timecode" class="mono">00:00:00.00</span>
       </div>
     </section>
 
+    <div id="colResizer" class="resizer resizer-col" role="separator" aria-orientation="vertical" title="Drag to resize Video and Waveform width (double-click to reset)"></div>
+
     <section class="pane pane-audio">
       <header class="pane-header">
         <span>Audio Waveform & Timing</span>
-        <span id="audioDuration" class="mono">00:00:00.00</span>
+        <div class="audio-header-meta">
+          <div class="zoom-controls">
+            <button id="zoomOutBtn" type="button" class="btn-secondary zoom-btn" title="Zoom out" aria-label="Zoom out waveform">-</button>
+            <span id="zoomLevel" class="mono zoom-readout">1x</span>
+            <button id="zoomInBtn" type="button" class="btn-secondary zoom-btn" title="Zoom in (up to 8x)" aria-label="Zoom in waveform">+</button>
+          </div>
+          <span id="audioDuration" class="mono">00:00:00.00</span>
+        </div>
       </header>
       <canvas id="waveformCanvas"></canvas>
     </section>
 
+    <div id="rowResizer" class="resizer resizer-row" role="separator" aria-orientation="horizontal" title="Drag to resize Top Media and Bottom Grid height (double-click to reset)"></div>
+
     <section class="pane pane-editor">
       <header class="pane-header">
         <span>Subtitle Line Grid (<span id="formatLabel" class="mono">ASS</span> · <span id="lineCount" class="mono">0 lines</span>)</span>
-        <div class="header-actions">
-          <button id="scriptPropsBtn" type="button" class="btn-secondary">Script Properties</button>
-          <button id="presetStylesBtn" type="button" class="btn-secondary">Preset Styles</button>
-          <button id="splitRawBtn" type="button" class="btn-secondary">Split Raw Text</button>
-          <button id="askCopilotBtn" type="button">Ask Copilot</button>
-        </div>
       </header>
-      <div class="table-wrap">
+      <div class="editor-toolbar-wrap">
+        <div class="editor-toolbar-container" role="toolbar" aria-label="Subtitle Editor Controls">
+          <button type="button" class="tab-btn btn-secondary active" data-tab="grid" title="Parsed Line Grid">Grid</button>
+          <button type="button" class="tab-btn btn-secondary" data-tab="ass" title="ASS Tags Source">ASS</button>
+          <button type="button" class="tab-btn btn-secondary" data-tab="srt" title="SRT Source">SRT</button>
+          <button type="button" class="tab-btn btn-secondary" data-tab="vtt" title="WebVTT Source">VTT</button>
+          <button type="button" class="tab-btn btn-secondary" data-tab="lua" title="Aegisub Lua Macro">Lua</button>
+          <button type="button" class="tab-btn btn-secondary" data-tab="python" title="Python pysubs2 Script">Py</button>
+
+          <input id="filterInput" class="toolbar-filter" type="text" placeholder="Filter lines or tags..." aria-label="Filter subtitle lines" />
+          <select id="formatSelect" class="toolbar-format mono" aria-label="Active subtitle format">
+            <option value="ass">.ASS</option>
+            <option value="srt">.SRT</option>
+            <option value="vtt">.VTT</option>
+          </select>
+
+          <button id="scriptPropsBtn" type="button" class="btn-secondary ${compactIcons ? 'icon-btn' : 'compact-btn'}" title="Script Properties" aria-label="Script Properties">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="21" y1="4" x2="14" y2="4"/><line x1="10" y1="4" x2="3" y2="4"/><line x1="21" y1="12" x2="12" y2="12"/><line x1="8" y1="12" x2="3" y2="12"/><line x1="21" y1="20" x2="16" y2="20"/><line x1="12" y1="20" x2="3" y2="20"/><line x1="14" y1="2" x2="14" y2="6"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="16" y1="18" x2="16" y2="22"/></svg>${compactIcons ? '' : '<span>Props</span>'}
+          </button>
+          <button id="presetStylesBtn" type="button" class="btn-secondary ${compactIcons ? 'icon-btn' : 'compact-btn'}" title="Preset Styles" aria-label="Preset Styles">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>${compactIcons ? '' : '<span>Styles</span>'}
+          </button>
+          <button id="openSubBtn" type="button" class="btn-secondary ${compactIcons ? 'icon-btn' : 'compact-btn'}" title="Open .ass/.srt/.vtt" aria-label="Open subtitle file">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>${compactIcons ? '' : '<span>Open</span>'}
+          </button>
+          <button id="saveSubBtn" type="button" class="btn-secondary ${compactIcons ? 'icon-btn' : 'compact-btn'}" title="Save subtitle file" aria-label="Save subtitle file">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>${compactIcons ? '' : '<span>Save</span>'}
+          </button>
+          <button id="addLineBtn" type="button" class="btn-secondary ${compactIcons ? 'icon-btn' : 'compact-btn'}" title="Add Line" aria-label="Add subtitle line">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>${compactIcons ? '' : '<span>Add</span>'}
+          </button>
+          <button id="splitRawBtn" type="button" class="btn-secondary ${compactIcons ? 'icon-btn' : 'compact-btn'}" title="Split Raw Text" aria-label="Split Raw Text">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>${compactIcons ? '' : '<span>Split</span>'}
+          </button>
+          <button id="askCopilotBtn" type="button" class="${compactIcons ? 'icon-btn' : 'compact-btn'}" title="Ask Copilot" aria-label="Ask Copilot">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>${compactIcons ? '' : '<span>AI</span>'}
+          </button>
+        </div>
+      </div>
+      <div id="gridView" class="table-wrap">
         <table>
           <thead>
             <tr>
@@ -1427,10 +2118,18 @@ export function registerSubtitleLanguageTools(
               <th>Start</th>
               <th>End</th>
               <th>Dialog</th>
+              <th class="col-actions">Actions</th>
             </tr>
           </thead>
           <tbody id="assRows"></tbody>
         </table>
+      </div>
+      <div id="codeView" class="code-view hidden">
+        <div class="code-view-header">
+          <span id="codeViewTitle" class="mono">Source</span>
+          <button id="copyCodeBtn" type="button" class="btn-secondary">Copy</button>
+        </div>
+        <pre id="codeOutput" class="code-pre mono"></pre>
       </div>
     </section>
   </div>
@@ -1616,30 +2315,151 @@ export function registerSubtitleLanguageTools(
 </body>
 </html>`;
 
-  const webviewCss = `*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-body { background: #09090b; color: #fafafa; font-family: system-ui, sans-serif; height: 100vh; overflow: hidden; }
-.workbench { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 48% 52%; height: 100vh; gap: 1px; background: #27272a; }
-.pane { background: #0d0d10; display: flex; flex-direction: column; min-height: 0; }
+  const webviewCss = `:root {
+  --btn-group-display: ${tl.display};
+  --btn-group-wrap: ${tl.flexWrap};
+  --btn-group-justify: ${tl.justifyContent};
+  --btn-group-align: ${tl.alignItems};
+  --btn-group-align-content: ${tl.alignContent};
+  --btn-group-gap: ${safeGap}px;
+  --btn-group-max-width: ${safeMaxWidth}px;
+  --btn-group-height: ${safeHeight}px;
+  --top-left-pct: 50%;
+  --top-row-pct: 48%;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--vscode-editor-background, #09090b); color: var(--vscode-editor-foreground, #fafafa); font-family: system-ui, sans-serif; height: 100vh; overflow: hidden; }
+.workbench { display: grid; grid-template-columns: minmax(180px, var(--top-left-pct)) 5px minmax(180px, 1fr); grid-template-rows: minmax(150px, var(--top-row-pct)) 5px minmax(160px, 1fr); height: 100vh; background: var(--vscode-panel-border, #27272a); }
+.pane { background: var(--vscode-sideBar-background, #0d0d10); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .pane-editor { grid-column: 1 / -1; }
-.pane-header { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid #27272a; font-size: 12px; color: #a1a1aa; }
-.header-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-button { background: #fafafa; color: #09090b; border: none; padding: 4px 10px; font-size: 11px; cursor: pointer; }
-button.btn-secondary { background: #18181b; color: #fafafa; border: 1px solid #27272a; }
+.resizer { background: var(--vscode-panel-border, #27272a); position: relative; touch-action: none; user-select: none; z-index: 5; transition: background 0.15s ease; }
+.resizer:hover, .resizer.active { background: var(--vscode-sash-hoverBorder, #fafafa); }
+.resizer-col { cursor: col-resize; }
+.resizer-row { grid-column: 1 / -1; cursor: row-resize; }
+button.is-line-playing { background: var(--vscode-button-background, #fafafa); color: var(--vscode-button-foreground, #09090b); border-color: var(--vscode-button-background, #fafafa); font-weight: 600; }
+.pane-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 12px; border-bottom: 1px solid var(--vscode-panel-border, #27272a); font-size: 12px; color: var(--vscode-descriptionForeground, #a1a1aa); }
+.header-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.editor-toolbar-wrap { border-bottom: 1px solid var(--vscode-panel-border, #27272a); background: var(--vscode-editorGroupHeader-tabsBackground, #121216); padding: 4px 8px; flex-shrink: 0; }
+.editor-toolbar-container {
+  display: var(--btn-group-display, flex);
+  flex-wrap: var(--btn-group-wrap, wrap);
+  justify-content: var(--btn-group-justify, center);
+  align-items: var(--btn-group-align, center);
+  align-content: var(--btn-group-align-content, center);
+  gap: var(--btn-group-gap, 8px);
+  width: 100%;
+  max-width: var(--btn-group-max-width, 340px);
+  height: var(--btn-group-height, 120px);
+  margin: 0 auto;
+  box-sizing: border-box;
+  overflow-y: auto;
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  white-space: nowrap;
+  box-sizing: border-box;
+  background: var(--vscode-button-background, #fafafa);
+  color: var(--vscode-button-foreground, #09090b);
+  border: 1px solid var(--vscode-button-border, transparent);
+  padding: 4px 10px;
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+button:hover { background: var(--vscode-button-hoverBackground, #e4e4e7); }
+button:focus-visible { outline: 1px solid var(--vscode-focusBorder, #fafafa); outline-offset: 1px; }
+button.btn-secondary {
+  background: var(--vscode-button-secondaryBackground, #18181b);
+  color: var(--vscode-button-secondaryForeground, #fafafa);
+  border: 1px solid var(--vscode-button-border, #27272a);
+}
+button.btn-secondary:hover { background: var(--vscode-button-secondaryHoverBackground, #27272a); }
+button.icon-btn {
+  padding: 4px 6px;
+  min-width: 28px;
+  height: 26px;
+  flex: 0 1 auto;
+  white-space: nowrap;
+}
+button.compact-btn {
+  padding: 4px 7px;
+  height: 26px;
+  flex: 0 1 auto;
+  white-space: nowrap;
+}
+button.icon-btn svg, button.compact-btn svg, button.row-action-btn svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+  flex-shrink: 0;
+}
+button.tab-btn {
+  padding: 4px 7px;
+  height: 24px;
+  font-size: 11px;
+  flex: 0 1 auto;
+  white-space: nowrap;
+}
+button.tab-btn.active {
+  background: var(--vscode-button-background, #fafafa);
+  color: var(--vscode-button-foreground, #09090b);
+  border-color: var(--vscode-button-background, #fafafa);
+  font-weight: 600;
+}
+.toolbar-filter {
+  flex: 0 1 160px;
+  min-width: 110px;
+  height: 26px;
+  box-sizing: border-box;
+  background: var(--vscode-input-background, #09090b);
+  color: var(--vscode-input-foreground, #fafafa);
+  border: 1px solid var(--vscode-input-border, #27272a);
+  padding: 3px 7px;
+  font-size: 11px;
+}
+.toolbar-format {
+  flex: 0 1 auto;
+  height: 26px;
+  box-sizing: border-box;
+  background: var(--vscode-dropdown-background, #09090b);
+  color: var(--vscode-dropdown-foreground, #fafafa);
+  border: 1px solid var(--vscode-dropdown-border, #27272a);
+  padding: 2px 6px;
+  font-size: 11px;
+}
 .video-stage { position: relative; flex: 1; background: #000; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .video-stage video { width: 100%; height: 100%; object-fit: contain; }
 .subtitle-overlay { position: absolute; bottom: 12%; width: 100%; text-align: center; font-size: 20px; font-weight: 600; text-shadow: 0 2px 4px #000; pointer-events: none; padding: 0 16px; }
 .k-done { color: #fafafa; }
 .k-pending { color: #71717a; }
-.transport { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid #27272a; }
-.transport input[type="range"] { flex: 1; accent-color: #fafafa; }
+.transport { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--vscode-panel-border, #27272a); }
+.transport input[type="range"] { flex: 1; min-width: 90px; accent-color: var(--vscode-button-background, #fafafa); }
 .mono { font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; }
-#waveformCanvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
-.table-wrap { flex: 1; overflow: auto; }
+#waveformCanvas { width: 100%; height: 100%; display: block; cursor: crosshair; flex: 1; min-height: 0; }
+#waveformCanvas.zoomed { cursor: grab; }
+#waveformCanvas.zoomed:active { cursor: grabbing; }
+.audio-header-meta { display: flex; align-items: center; gap: 10px; }
+.zoom-controls { display: flex; align-items: center; gap: 4px; }
+.zoom-btn { width: 22px; height: 22px; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-weight: 600; }
+.zoom-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.zoom-readout { min-width: 30px; text-align: center; font-size: 11px; color: #d4d4d8; }
+.table-wrap { flex: 1; min-height: 0; overflow: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { padding: 6px 10px; border-bottom: 1px solid #18181b; text-align: left; }
-th { position: sticky; top: 0; background: #121216; color: #a1a1aa; font-weight: 500; }
+th { position: sticky; top: 0; background: #121216; color: #a1a1aa; font-weight: 500; z-index: 2; }
+th.col-actions, td.col-actions { text-align: right; white-space: nowrap; }
+.row-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; }
+button.row-action-btn { padding: 2px 6px; min-width: 24px; height: 22px; font-size: 10px; }
 tr.selected { background: #18181b; }
 td.mono { white-space: nowrap; }
+.code-view { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--vscode-editor-background, #09090b); }
+.code-view-header { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--vscode-panel-border, #27272a); background: #121216; font-size: 11px; color: #a1a1aa; }
+.code-pre { flex: 1; overflow: auto; padding: 10px 12px; font-size: 11px; line-height: 1.5; color: #e4e4e7; white-space: pre-wrap; word-break: break-word; }
+.empty-cell { text-align: center; padding: 24px 12px; color: #71717a; font-size: 12px; }
 .hidden { display: none !important; }
 .modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.82); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
 .modal-panel { background: #0d0d10; border: 1px solid #27272a; display: flex; flex-direction: column; max-height: 92vh; width: 100%; }
@@ -1686,21 +2506,97 @@ input[type="text"], input[type="number"], select { background: #09090b; border: 
   let editorSession = null;
   let previewChecker = false;
 
-  function parseStyleLine(rawLine) {
-    const p = rawLine.replace(/^Style:\\s*/i, '').split(',').map((s) => s.trim());
+  function num(val, fallback, min, max) {
+    const n = typeof val === 'number' ? val : Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    if (typeof min === 'number' && n < min) return min;
+    if (typeof max === 'number' && n > max) return max;
+    return n;
+  }
+
+  function cleanStr(val, fallback) {
+    if (typeof val !== 'string') return fallback;
+    const cleaned = val.replace(/[,\\r\\n]+/g, ' ').trim();
+    return cleaned || fallback;
+  }
+
+  function cleanColor(val, fallback) {
+    if (typeof val !== 'string') return fallback;
+    const upper = val.trim().toUpperCase();
+    if (/^&H[0-9A-F]{6,8}&?$/.test(upper)) {
+      const hex = upper.replace(/^&H/, '').replace(/&$/, '').padStart(8, '0').slice(-8);
+      return '&H' + hex;
+    }
+    return fallback;
+  }
+
+  function normalizeStyleObj(s) {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
+    if (typeof s.name !== 'string' || !s.name.trim()) return null;
+    const borderRaw = Math.round(num(s.borderStyle, 1, 1, 3));
     return {
-      name: p[0] || 'Default', fontname: p[1] || 'Plus Jakarta Sans', fontsize: Number(p[2]) || 48,
-      primaryColour: p[3] || '&H00FAFAFA', secondaryColour: p[4] || '&H0052525B',
-      outlineColour: p[5] || '&H0009090B', backColour: p[6] || '&H8009090B',
-      bold: p[7] === '-1', italic: p[8] === '-1', underline: p[9] === '-1', strikeOut: p[10] === '-1',
-      scaleX: Number(p[11] || 100), scaleY: Number(p[12] || 100), spacing: Number(p[13] || 0),
-      angle: Number(p[14] || 0), borderStyle: Number(p[15] || 1), outline: Number(p[16] || 2),
-      shadow: Number(p[17] || 0), alignment: Number(p[18] || 2), marginL: Number(p[19] || 20),
-      marginR: Number(p[20] || 20), marginV: Number(p[21] || 24), encoding: Number(p[22] || 1),
+      name: cleanStr(s.name, 'Default'),
+      fontname: cleanStr(s.fontname, 'Plus Jakarta Sans'),
+      fontsize: num(s.fontsize, 48, 6, 300),
+      primaryColour: cleanColor(s.primaryColour, '&H00FAFAFA'),
+      secondaryColour: cleanColor(s.secondaryColour, '&H0052525B'),
+      outlineColour: cleanColor(s.outlineColour, '&H0009090B'),
+      backColour: cleanColor(s.backColour, '&H8009090B'),
+      bold: Boolean(s.bold),
+      italic: Boolean(s.italic),
+      underline: Boolean(s.underline),
+      strikeOut: Boolean(s.strikeOut),
+      scaleX: num(s.scaleX, 100, 1, 1000),
+      scaleY: num(s.scaleY, 100, 1, 1000),
+      spacing: num(s.spacing, 0, -50, 200),
+      angle: num(s.angle, 0, -360, 360),
+      borderStyle: borderRaw === 3 ? 3 : 1,
+      outline: num(s.outline, 2, 0, 50),
+      shadow: num(s.shadow, 0, 0, 50),
+      alignment: Math.round(num(s.alignment, 2, 1, 9)),
+      marginL: Math.round(num(s.marginL, 20, 0, 2000)),
+      marginR: Math.round(num(s.marginR, 20, 0, 2000)),
+      marginV: Math.round(num(s.marginV, 24, 0, 2000)),
+      encoding: Math.round(num(s.encoding, 1, 0, 255)),
     };
   }
 
-  function serializeStyle(s) {
+  function parseStyleLine(rawLine) {
+    if (typeof rawLine !== 'string') return null;
+    const body = rawLine.replace(/^Style:\\s*/i, '').trim();
+    if (!body) return null;
+    const p = body.split(',').map((s) => s.trim());
+    if (!p[0]) return null;
+    const flag = (v) => v === '-1' || v === '1';
+    return normalizeStyleObj({
+      name: p[0],
+      fontname: p[1] || 'Plus Jakarta Sans',
+      fontsize: p[2] !== undefined && p[2] !== '' ? Number(p[2]) : 48,
+      primaryColour: p[3] || '&H00FAFAFA',
+      secondaryColour: p[4] || '&H0052525B',
+      outlineColour: p[5] || '&H0009090B',
+      backColour: p[6] || '&H8009090B',
+      bold: flag(p[7]),
+      italic: flag(p[8]),
+      underline: flag(p[9]),
+      strikeOut: flag(p[10]),
+      scaleX: p[11] !== undefined && p[11] !== '' ? Number(p[11]) : 100,
+      scaleY: p[12] !== undefined && p[12] !== '' ? Number(p[12]) : 100,
+      spacing: p[13] !== undefined && p[13] !== '' ? Number(p[13]) : 0,
+      angle: p[14] !== undefined && p[14] !== '' ? Number(p[14]) : 0,
+      borderStyle: p[15] !== undefined && p[15] !== '' ? Number(p[15]) : 1,
+      outline: p[16] !== undefined && p[16] !== '' ? Number(p[16]) : 2,
+      shadow: p[17] !== undefined && p[17] !== '' ? Number(p[17]) : 0,
+      alignment: p[18] !== undefined && p[18] !== '' ? Number(p[18]) : 2,
+      marginL: p[19] !== undefined && p[19] !== '' ? Number(p[19]) : 20,
+      marginR: p[20] !== undefined && p[20] !== '' ? Number(p[20]) : 20,
+      marginV: p[21] !== undefined && p[21] !== '' ? Number(p[21]) : 24,
+      encoding: p[22] !== undefined && p[22] !== '' ? Number(p[22]) : 1,
+    });
+  }
+
+  function serializeStyle(raw) {
+    const s = normalizeStyleObj(raw) || parseStyleLine('Style: Default,Plus Jakarta Sans,48,&H00FAFAFA,&H0052525B,&H0009090B,&H8009090B,-1,0,0,0,100,100,0,0,1,2,0,2,20,20,24,1');
     return 'Style: ' + [s.name, s.fontname, s.fontsize, s.primaryColour, s.secondaryColour, s.outlineColour, s.backColour,
       s.bold ? -1 : 0, s.italic ? -1 : 0, s.underline ? -1 : 0, s.strikeOut ? -1 : 0,
       s.scaleX, s.scaleY, s.spacing, s.angle, s.borderStyle, s.outline, s.shadow,
@@ -1708,7 +2604,7 @@ input[type="text"], input[type="number"], select { background: #09090b; border: 
   }
 
   function uniqueName(desired, existing) {
-    const base = (desired || 'New style').trim();
+    const base = cleanStr(desired, 'New style');
     const set = new Set(existing.map((n) => n.toLowerCase()));
     if (!set.has(base.toLowerCase())) return base;
     const stem = base.replace(/\\s*\\(\\d+\\)$/, '').trim();
@@ -1718,7 +2614,7 @@ input[type="text"], input[type="number"], select { background: #09090b; border: 
   }
 
   function assToRgba(ass) {
-    const c = (ass || '&H00FFFFFF').replace(/^&H/i, '').padStart(8, '0').slice(-8);
+    const c = cleanColor(ass, '&H00FFFFFF').replace(/^&H/i, '').padStart(8, '0').slice(-8);
     const aa = parseInt(c.slice(0, 2), 16) || 0;
     const bb = parseInt(c.slice(2, 4), 16) || 0;
     const gg = parseInt(c.slice(4, 6), 16) || 0;
@@ -1728,8 +2624,9 @@ input[type="text"], input[type="number"], select { background: #09090b; border: 
   }
 
   function rgbaToAss(hex, alpha) {
-    const h = hex.replace('#', '').padEnd(6, 'F').toUpperCase();
-    return '&H' + Math.max(0, Math.min(255, alpha)).toString(16).padStart(2, '0').toUpperCase() + h.slice(4, 6) + h.slice(2, 4) + h.slice(0, 2);
+    const h = String(hex || '#FFFFFF').replace('#', '').padEnd(6, 'F').slice(0, 6).toUpperCase();
+    const safeAlpha = Math.round(num(alpha, 0, 0, 255));
+    return '&H' + safeAlpha.toString(16).padStart(2, '0').toUpperCase() + h.slice(4, 6) + h.slice(2, 4) + h.slice(0, 2);
   }
 
   function parseScriptInfoMap() {
@@ -1770,8 +2667,19 @@ input[type="text"], input[type="number"], select { background: #09090b; border: 
   function renderLists() {
     const renderSide = (elId, list, selIdx, onSelect) => {
       const el = document.getElementById(elId);
-      el.innerHTML = list.map((s, i) => '<button type="button" class="style-item ' + (i === selIdx ? 'active' : '') + '" data-i="' + i + '"><span class="mono">' + s.name + '</span></button>').join('');
-      el.querySelectorAll('.style-item').forEach((b) => b.addEventListener('click', () => onSelect(Number(b.getAttribute('data-i')))));
+      const frag = document.createDocumentFragment();
+      list.forEach((s, i) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'style-item' + (i === selIdx ? ' active' : '');
+        const span = document.createElement('span');
+        span.className = 'mono';
+        span.textContent = s.name;
+        btn.appendChild(span);
+        btn.addEventListener('click', () => onSelect(i));
+        frag.appendChild(btn);
+      });
+      el.replaceChildren(frag);
     };
     renderSide('libStyleList', libraryStyles, selLibIdx, (i) => { selLibIdx = i; renderLists(); });
     renderSide('scriptStyleList', scriptStyles, selScriptIdx, (i) => { selScriptIdx = i; renderLists(); });
@@ -1792,7 +2700,7 @@ input[type="text"], input[type="number"], select { background: #09090b; border: 
     const base = mode === 'new'
       ? parseStyleLine('Style: New style,Plus Jakarta Sans,56,&H00FAFAFA,&H0052525B,&H0009090B,&H8009090B,-1,0,0,0,100,100,0,0,1,3,1,2,48,48,64,1')
       : Object.assign({}, list[idx]);
-    if (!base) return;
+    if (!base || !base.name) return;
     if (mode === 'copy') base.name = base.name + ' Copy';
     editorSession = { side, mode, idx, draft: base };
     document.getElementById('styleEditorTitle').textContent = mode.toUpperCase() + ' Style (' + side + ')';
@@ -1803,29 +2711,62 @@ input[type="text"], input[type="number"], select { background: #09090b; border: 
     ['bold','italic','underline','strikeOut'].forEach((k) => { form.elements[k].checked = Boolean(base[k]); });
 
     const cCont = document.getElementById('colorControlsContainer');
-    cCont.innerHTML = [['primaryColour','Primary'],['secondaryColour','Secondary'],['outlineColour','Outline'],['backColour','Shadow']].map(([key, label]) => {
+    const cFrag = document.createDocumentFragment();
+    [['primaryColour','Primary'],['secondaryColour','Secondary'],['outlineColour','Outline'],['backColour','Shadow']].forEach(([key, label]) => {
       const info = assToRgba(base[key]);
-      return '<div class="color-card"><span>' + label + '</span><input type="color" data-ckey="' + key + '" value="' + info.hex + '" /><input type="range" min="0" max="255" data-akey="' + key + '" value="' + info.alpha + '" /><input type="text" data-hkey="' + key + '" value="' + base[key] + '" class="mono" /></div>';
-    }).join('');
-    cCont.querySelectorAll('input').forEach((inp) => inp.addEventListener('input', () => {
-      const k = inp.getAttribute('data-ckey') || inp.getAttribute('data-akey') || inp.getAttribute('data-hkey');
-      if (inp.hasAttribute('data-hkey')) editorSession.draft[k] = inp.value;
-      else {
-        const hex = cCont.querySelector('[data-ckey="' + k + '"]').value;
-        const alpha = Number(cCont.querySelector('[data-akey="' + k + '"]').value);
-        editorSession.draft[k] = rgbaToAss(hex, alpha);
-        cCont.querySelector('[data-hkey="' + k + '"]').value = editorSession.draft[k];
-      }
-      updatePreview();
-    }));
+      const card = document.createElement('div');
+      card.className = 'color-card';
+
+      const lbl = document.createElement('span');
+      lbl.textContent = label;
+
+      const colorInput = document.createElement('input');
+      colorInput.type = 'color';
+      colorInput.value = info.hex;
+
+      const alphaInput = document.createElement('input');
+      alphaInput.type = 'range';
+      alphaInput.min = '0';
+      alphaInput.max = '255';
+      alphaInput.value = String(info.alpha);
+
+      const hexInput = document.createElement('input');
+      hexInput.type = 'text';
+      hexInput.className = 'mono';
+      hexInput.value = base[key];
+
+      const syncFromPickers = () => {
+        editorSession.draft[key] = rgbaToAss(colorInput.value, Number(alphaInput.value));
+        hexInput.value = editorSession.draft[key];
+        updatePreview();
+      };
+      colorInput.addEventListener('input', syncFromPickers);
+      alphaInput.addEventListener('input', syncFromPickers);
+      hexInput.addEventListener('input', () => {
+        editorSession.draft[key] = cleanColor(hexInput.value, editorSession.draft[key]);
+        updatePreview();
+      });
+
+      card.append(lbl, colorInput, alphaInput, hexInput);
+      cFrag.appendChild(card);
+    });
+    cCont.replaceChildren(cFrag);
 
     const aGrid = document.getElementById('alignmentGrid');
-    aGrid.innerHTML = [7,8,9,4,5,6,1,2,3].map((n) => '<button type="button" class="align-cell ' + (base.alignment === n ? 'active' : '') + '" data-align="' + n + '">' + n + '</button>').join('');
-    aGrid.querySelectorAll('[data-align]').forEach((b) => b.addEventListener('click', () => {
-      editorSession.draft.alignment = Number(b.getAttribute('data-align'));
-      aGrid.querySelectorAll('[data-align]').forEach((x) => x.classList.toggle('active', x === b));
-      updatePreview();
-    }));
+    const aFrag = document.createDocumentFragment();
+    [7,8,9,4,5,6,1,2,3].forEach((n) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'align-cell' + (base.alignment === n ? ' active' : '');
+      btn.textContent = String(n);
+      btn.addEventListener('click', () => {
+        editorSession.draft.alignment = n;
+        aGrid.querySelectorAll('.align-cell').forEach((x) => x.classList.toggle('active', x === btn));
+        updatePreview();
+      });
+      aFrag.appendChild(btn);
+    });
+    aGrid.replaceChildren(aFrag);
 
     updatePreview();
     document.getElementById('styleEditorModal').classList.remove('hidden');
@@ -1919,9 +2860,17 @@ input[type="text"], input[type="number"], select { background: #09090b; border: 
   document.getElementById('styleEditorForm').addEventListener('input', () => {
     if (!editorSession) return;
     const form = document.getElementById('styleEditorForm');
-    ['name','fontname'].forEach((k) => { editorSession.draft[k] = form.elements[k].value; });
-    ['fontsize','encoding','marginL','marginR','marginV','outline','shadow','borderStyle','scaleX','scaleY','angle','spacing'].forEach((k) => {
-      editorSession.draft[k] = Number(form.elements[k].value || 0);
+    editorSession.draft.name = cleanStr(form.elements['name'].value, editorSession.draft.name);
+    editorSession.draft.fontname = cleanStr(form.elements['fontname'].value, 'Plus Jakarta Sans');
+    const bounds = {
+      fontsize: [6, 300, 48], encoding: [0, 255, 1], marginL: [0, 2000, 20],
+      marginR: [0, 2000, 20], marginV: [0, 2000, 24], outline: [0, 50, 2],
+      shadow: [0, 50, 0], borderStyle: [1, 3, 1], scaleX: [1, 1000, 100],
+      scaleY: [1, 1000, 100], angle: [-360, 360, 0], spacing: [-50, 200, 0],
+    };
+    Object.keys(bounds).forEach((k) => {
+      const [minV, maxV, fb] = bounds[k];
+      editorSession.draft[k] = num(form.elements[k].value, fb, minV, maxV);
     });
     ['bold','italic','underline','strikeOut'].forEach((k) => { editorSession.draft[k] = form.elements[k].checked; });
     updatePreview();
@@ -1931,9 +2880,11 @@ input[type="text"], input[type="number"], select { background: #09090b; border: 
     e.preventDefault();
     const list = editorSession.side === 'library' ? libraryStyles : scriptStyles;
     const others = editorSession.mode === 'edit' ? list.filter((_, i) => i !== editorSession.idx).map((s) => s.name) : list.map((s) => s.name);
-    editorSession.draft.name = uniqueName(editorSession.draft.name, others);
-    if (editorSession.mode === 'edit') list[editorSession.idx] = editorSession.draft;
-    else list.push(editorSession.draft);
+    const normalized = normalizeStyleObj(editorSession.draft);
+    if (!normalized) return;
+    normalized.name = uniqueName(normalized.name, others);
+    if (editorSession.mode === 'edit') list[editorSession.idx] = normalized;
+    else list.push(normalized);
     if (editorSession.side === 'library') saveLibrary(); else saveScriptStyles();
     renderLists();
     document.getElementById('styleEditorModal').classList.add('hidden');
@@ -1949,18 +2900,25 @@ input[type="text"], input[type="number"], select { background: #09090b; border: 
 
   window.assModals = {
     syncContent(content, format) {
-      rawDoc = content;
-      docFormat = format;
-      scriptStyles = content.split(/\\r?\\n/).filter((l) => l.startsWith('Style:')).map(parseStyleLine);
+      rawDoc = String(content || '');
+      docFormat = format || 'ass';
+      scriptStyles = rawDoc
+        .split(/\\r?\\n/)
+        .filter((l) => l.startsWith('Style:'))
+        .map(parseStyleLine)
+        .filter(Boolean);
       renderLists();
     },
     setLibrary(lines) {
-      libraryStyles = (lines || []).map((l) => typeof l === 'string' ? parseStyleLine(l) : l);
+      libraryStyles = (Array.isArray(lines) ? lines : [])
+        .map((l) => (typeof l === 'string' ? parseStyleLine(l) : normalizeStyleObj(l)))
+        .filter(Boolean);
       renderLists();
     },
     mergeLibrary(lines) {
-      (lines || []).forEach((l) => {
-        const s = typeof l === 'string' ? parseStyleLine(l) : l;
+      (Array.isArray(lines) ? lines : []).forEach((l) => {
+        const s = typeof l === 'string' ? parseStyleLine(l) : normalizeStyleObj(l);
+        if (!s) return;
         s.name = uniqueName(s.name, libraryStyles.map((x) => x.name));
         libraryStyles.push(s);
       });
@@ -1982,14 +2940,115 @@ const assRows = document.getElementById('assRows');
 const lineCount = document.getElementById('lineCount');
 const formatLabel = document.getElementById('formatLabel');
 const canvas = document.getElementById('waveformCanvas');
+const zoomOutBtn = document.getElementById('zoomOutBtn');
+const zoomInBtn = document.getElementById('zoomInBtn');
+const zoomLevelEl = document.getElementById('zoomLevel');
+const filterInput = document.getElementById('filterInput');
+const formatSelect = document.getElementById('formatSelect');
+const gridView = document.getElementById('gridView');
+const codeView = document.getElementById('codeView');
+const codeViewTitle = document.getElementById('codeViewTitle');
+const codeOutput = document.getElementById('codeOutput');
+const copyCodeBtn = document.getElementById('copyCodeBtn');
+const workbenchGrid = document.getElementById('workbenchGrid');
+const colResizer = document.getElementById('colResizer');
+const rowResizer = document.getElementById('rowResizer');
+const prevLineBtn = document.getElementById('prevLineBtn');
+const playCurrentLineBtn = document.getElementById('playCurrentLineBtn');
+const nextLineBtn = document.getElementById('nextLineBtn');
 
+let docFormat = 'ass';
+let rawDocumentText = '';
+let activeTab = 'grid';
+let searchQuery = '';
 let parsedRows = [];
 let waveformPeaks = [];
 let durationMs = 16000;
 let playheadMs = 0;
 let selectedLineNumber = 1;
+let fallbackRequested = false;
+let lineStopAtMs = null;
+let linePlayRafId = 0;
+let linePlayLastTs = 0;
+
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 8;
+const ZOOM_BUTTON_STEPS = [1, 2, 4, 8];
+let waveformZoom = 1;
+let viewStartMs = 0;
+let dragSession = null;
+
+function createTrashSvg() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const p1 = document.createElementNS(ns, 'polyline');
+  p1.setAttribute('points', '3 6 5 6 21 6');
+  const p2 = document.createElementNS(ns, 'path');
+  p2.setAttribute('d', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2');
+  svg.append(p1, p2);
+  return svg;
+}
+
+function getViewport() {
+  const safeDur = Math.max(1000, durationMs);
+  const windowMs = safeDur / waveformZoom;
+  const maxStart = Math.max(0, safeDur - windowMs);
+  const startMs = waveformZoom <= 1 ? 0 : Math.max(0, Math.min(maxStart, viewStartMs));
+  viewStartMs = startMs;
+  return { safeDur, windowMs, startMs, endMs: startMs + windowMs, maxStart };
+}
+
+function updateZoomControls() {
+  if (zoomLevelEl) {
+    zoomLevelEl.textContent = Number.isInteger(waveformZoom)
+      ? waveformZoom + 'x'
+      : waveformZoom.toFixed(1) + 'x';
+  }
+  if (zoomOutBtn) zoomOutBtn.disabled = waveformZoom <= MIN_ZOOM;
+  if (zoomInBtn) zoomInBtn.disabled = waveformZoom >= MAX_ZOOM;
+  if (canvas) canvas.classList.toggle('zoomed', waveformZoom > 1);
+}
+
+function applyZoomAnchored(nextZoomRaw, anchorRatio) {
+  const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextZoomRaw));
+  const clampedRatio = Math.max(0, Math.min(1, anchorRatio));
+  const vp = getViewport();
+  const anchorMs = vp.startMs + clampedRatio * vp.windowMs;
+  waveformZoom = nextZoom;
+  const nextWindow = vp.safeDur / waveformZoom;
+  const nextMax = Math.max(0, vp.safeDur - nextWindow);
+  viewStartMs =
+    waveformZoom <= 1
+      ? 0
+      : Math.max(0, Math.min(nextMax, anchorMs - clampedRatio * nextWindow));
+  updateZoomControls();
+  drawPeaks();
+}
+
+function stepZoomButton(direction) {
+  const target =
+    direction === 'in'
+      ? ZOOM_BUTTON_STEPS.find((z) => z > waveformZoom + 0.05) || MAX_ZOOM
+      : [...ZOOM_BUTTON_STEPS].reverse().find((z) => z < waveformZoom - 0.05) || MIN_ZOOM;
+  const vp = getViewport();
+  const playheadInView = playheadMs >= vp.startMs && playheadMs <= vp.endMs;
+  const ratio = playheadInView ? (playheadMs - vp.startMs) / Math.max(1, vp.windowMs) : 0.5;
+  applyZoomAnchored(target, ratio);
+}
+
+if (zoomOutBtn) zoomOutBtn.addEventListener('click', () => stepZoomButton('out'));
+if (zoomInBtn) zoomInBtn.addEventListener('click', () => stepZoomButton('in'));
+updateZoomControls();
 
 document.getElementById('loadMediaBtn').addEventListener('click', () => {
+  fallbackRequested = false;
   vscode.postMessage({ type: 'openMediaDialog' });
 });
 
@@ -2001,12 +3060,258 @@ document.getElementById('askCopilotBtn').addEventListener('click', () => {
   vscode.postMessage({ type: 'askCopilot' });
 });
 
+document.getElementById('openSubBtn').addEventListener('click', () => {
+  vscode.postMessage({ type: 'openSubtitleFile' });
+});
+
+document.getElementById('saveSubBtn').addEventListener('click', () => {
+  vscode.postMessage({ type: 'saveSubtitleFile', content: rawDocumentText });
+});
+
+document.getElementById('addLineBtn').addEventListener('click', () => {
+  addSubtitleLine();
+});
+
+if (filterInput) {
+  filterInput.addEventListener('input', () => {
+    searchQuery = filterInput.value || '';
+    renderGrid();
+  });
+}
+
+if (formatSelect) {
+  formatSelect.addEventListener('change', () => {
+    const nextFmt = formatSelect.value;
+    if (nextFmt === 'ass' || nextFmt === 'srt' || nextFmt === 'vtt') {
+      docFormat = nextFmt;
+      if (formatLabel) formatLabel.textContent = docFormat.toUpperCase();
+      renderActiveView();
+    }
+  });
+}
+
+document.querySelectorAll('.tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = btn.getAttribute('data-tab') || 'grid';
+    activeTab = tab;
+    document.querySelectorAll('.tab-btn').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+    });
+    renderActiveView();
+  });
+});
+
+if (copyCodeBtn) {
+  copyCodeBtn.addEventListener('click', async () => {
+    const text = codeOutput ? codeOutput.textContent || '' : '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      copyCodeBtn.textContent = 'Copied';
+      setTimeout(() => { copyCodeBtn.textContent = 'Copy'; }, 1400);
+    } catch {}
+  });
+}
+
+const mediaStatus = document.getElementById('mediaStatus');
+
+function setLinePlayIndicator(active) {
+  if (playCurrentLineBtn) {
+    playCurrentLineBtn.classList.toggle('is-line-playing', active);
+  }
+}
+
+function stopLinePlaybackLoop() {
+  if (linePlayRafId) {
+    cancelAnimationFrame(linePlayRafId);
+    linePlayRafId = 0;
+  }
+  linePlayLastTs = 0;
+  lineStopAtMs = null;
+  setLinePlayIndicator(false);
+}
+
+function finishLinePlaybackAt(targetMs) {
+  stopLinePlaybackLoop();
+  if (videoEl.src && !videoEl.paused) {
+    videoEl.pause();
+  }
+  playheadMs = Math.max(0, Math.min(durationMs, Math.round(targetMs)));
+  seeker.value = String(playheadMs / 1000);
+  if (videoEl.src) videoEl.currentTime = playheadMs / 1000;
+  renderSyncedViews();
+  publishState();
+}
+
+function startLinePlaybackLoop() {
+  if (linePlayRafId) cancelAnimationFrame(linePlayRafId);
+  linePlayLastTs = performance.now();
+  const tick = (now) => {
+    if (lineStopAtMs === null) {
+      linePlayRafId = 0;
+      return;
+    }
+    if (videoEl.src) {
+      const currentVidMs = Math.round(videoEl.currentTime * 1000);
+      playheadMs = currentVidMs;
+      seeker.value = String(videoEl.currentTime);
+      renderSyncedViews();
+      if (currentVidMs >= lineStopAtMs || videoEl.ended) {
+        finishLinePlaybackAt(lineStopAtMs);
+        return;
+      }
+    } else {
+      const dt = Math.max(0, now - linePlayLastTs);
+      linePlayLastTs = now;
+      playheadMs = Math.min(durationMs, Math.round(playheadMs + dt));
+      seeker.value = String(playheadMs / 1000);
+      renderSyncedViews();
+      if (playheadMs >= lineStopAtMs) {
+        finishLinePlaybackAt(lineStopAtMs);
+        return;
+      }
+    }
+    linePlayRafId = requestAnimationFrame(tick);
+  };
+  linePlayRafId = requestAnimationFrame(tick);
+}
+
+function stepToLine(delta) {
+  if (!parsedRows.length) return;
+  stopLinePlaybackLoop();
+  if (videoEl.src && !videoEl.paused) videoEl.pause();
+  let curIdx = parsedRows.findIndex((r) => r.lineNumber === selectedLineNumber);
+  if (curIdx === -1) {
+    curIdx = parsedRows.findIndex((r) => playheadMs >= r.startMs && playheadMs <= r.endMs);
+  }
+  if (curIdx === -1) curIdx = 0;
+  const nextIdx = Math.max(0, Math.min(parsedRows.length - 1, curIdx + delta));
+  const target = parsedRows[nextIdx];
+  if (!target) return;
+  selectedLineNumber = target.lineNumber;
+  seekFromMs(target.startMs);
+}
+
+if (prevLineBtn) prevLineBtn.addEventListener('click', () => stepToLine(-1));
+if (nextLineBtn) nextLineBtn.addEventListener('click', () => stepToLine(1));
+
+if (playCurrentLineBtn) {
+  playCurrentLineBtn.addEventListener('click', () => {
+    if (!parsedRows.length) return;
+    let target = parsedRows.find((r) => r.lineNumber === selectedLineNumber);
+    if (!target) {
+      target = parsedRows.find((r) => playheadMs >= r.startMs && playheadMs <= r.endMs) || parsedRows[0];
+    }
+    if (!target) return;
+    selectedLineNumber = target.lineNumber;
+    const stopTarget = Math.max(target.startMs + 50, target.endMs);
+    stopLinePlaybackLoop();
+    lineStopAtMs = stopTarget;
+    setLinePlayIndicator(true);
+    playheadMs = Math.max(0, Math.min(durationMs, Math.round(target.startMs)));
+    seeker.value = String(playheadMs / 1000);
+    if (videoEl.src) {
+      videoEl.currentTime = playheadMs / 1000;
+      Promise.resolve(videoEl.play()).catch((err) => {
+        stopLinePlaybackLoop();
+        if (mediaStatus) {
+          mediaStatus.textContent = '· Playback blocked (' + (err && err.name ? err.name : 'error') + ')';
+        }
+      });
+    }
+    renderSyncedViews();
+    publishState();
+    startLinePlaybackLoop();
+  });
+}
+
+function wirePaneResizer(el, axis) {
+  if (!el || !workbenchGrid) return;
+  let dragging = false;
+  el.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    el.classList.add('active');
+    if (el.setPointerCapture) {
+      try { el.setPointerCapture(e.pointerId); } catch {}
+    }
+    e.preventDefault();
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const rect = workbenchGrid.getBoundingClientRect();
+    if (axis === 'col' && rect.width > 0) {
+      const pct = Math.max(25, Math.min(75, ((e.clientX - rect.left) / rect.width) * 100));
+      document.documentElement.style.setProperty('--top-left-pct', pct.toFixed(2) + '%');
+      drawPeaks();
+    } else if (axis === 'row' && rect.height > 0) {
+      const pct = Math.max(28, Math.min(74, ((e.clientY - rect.top) / rect.height) * 100));
+      document.documentElement.style.setProperty('--top-row-pct', pct.toFixed(2) + '%');
+      drawPeaks();
+    }
+  });
+  const stopDrag = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    el.classList.remove('active');
+    if (el.hasPointerCapture && el.hasPointerCapture(e.pointerId)) {
+      try { el.releasePointerCapture(e.pointerId); } catch {}
+    }
+    drawPeaks();
+  };
+  el.addEventListener('pointerup', stopDrag);
+  el.addEventListener('pointercancel', stopDrag);
+  el.addEventListener('dblclick', () => {
+    document.documentElement.style.setProperty(
+      axis === 'col' ? '--top-left-pct' : '--top-row-pct',
+      axis === 'col' ? '50%' : '48%'
+    );
+    drawPeaks();
+  });
+}
+
+wirePaneResizer(colResizer, 'col');
+wirePaneResizer(rowResizer, 'row');
+
+if (typeof ResizeObserver !== 'undefined' && canvas) {
+  new ResizeObserver(() => drawPeaks()).observe(canvas);
+} else {
+  window.addEventListener('resize', drawPeaks);
+}
+
 playBtn.addEventListener('click', () => {
-  if (videoEl.paused) { videoEl.play(); playBtn.textContent = 'Pause'; }
-  else { videoEl.pause(); playBtn.textContent = 'Play'; }
+  if (!videoEl.src) return;
+  stopLinePlaybackLoop();
+  if (videoEl.paused) {
+    Promise.resolve(videoEl.play()).catch((err) => {
+      if (mediaStatus) {
+        mediaStatus.textContent = '· Playback blocked (' + (err && err.name ? err.name : 'error') + ')';
+      }
+    });
+  } else {
+    videoEl.pause();
+  }
+});
+
+videoEl.addEventListener('play', () => { playBtn.textContent = 'Pause'; });
+videoEl.addEventListener('pause', () => {
+  playBtn.textContent = 'Play';
+  if (lineStopAtMs !== null && playheadMs < lineStopAtMs) {
+    stopLinePlaybackLoop();
+  }
+});
+videoEl.addEventListener('error', () => {
+  stopLinePlaybackLoop();
+  if (videoEl.src && !fallbackRequested) {
+    fallbackRequested = true;
+    if (mediaStatus) mediaStatus.textContent = '· Trying WebM fallback...';
+    vscode.postMessage({ type: 'requestWebmFallback' });
+  } else if (mediaStatus && videoEl.src) {
+    mediaStatus.textContent = '· Video decode error';
+  }
 });
 
 seeker.addEventListener('input', () => {
+  stopLinePlaybackLoop();
   playheadMs = Number(seeker.value) * 1000;
   if (videoEl.src) videoEl.currentTime = Number(seeker.value);
   renderSyncedViews();
@@ -2015,26 +3320,132 @@ seeker.addEventListener('input', () => {
 
 videoEl.addEventListener('timeupdate', () => {
   playheadMs = Math.round(videoEl.currentTime * 1000);
+  if (lineStopAtMs !== null && playheadMs >= lineStopAtMs) {
+    finishLinePlaybackAt(lineStopAtMs);
+    return;
+  }
   seeker.value = String(videoEl.currentTime);
   renderSyncedViews();
   publishState();
 });
 
-canvas.addEventListener('click', (e) => {
-  const rect = canvas.getBoundingClientRect();
-  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-  playheadMs = Math.round(ratio * durationMs);
+function seekFromMs(ms) {
+  stopLinePlaybackLoop();
+  playheadMs = Math.max(0, Math.min(durationMs, Math.round(ms)));
   seeker.value = String(playheadMs / 1000);
   if (videoEl.src) videoEl.currentTime = playheadMs / 1000;
   renderSyncedViews();
   publishState();
+}
+
+canvas.addEventListener(
+  'wheel',
+  (e) => {
+    e.preventDefault();
+    const vp = getViewport();
+    const isPan = e.shiftKey || (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0);
+    if (isPan) {
+      if (waveformZoom <= 1) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      const shiftMs = (delta / Math.max(200, canvas.clientWidth)) * vp.windowMs * 0.85;
+      viewStartMs = Math.max(0, Math.min(vp.maxStart, vp.startMs + shiftMs));
+      drawPeaks();
+      return;
+    }
+    if (e.deltaY === 0) return;
+    const rect = canvas.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const factor = e.deltaY < 0 ? 1.25 : 1 / 1.25;
+    const next = Number((waveformZoom * factor).toFixed(3));
+    applyZoomAnchored(next < 1.04 ? 1 : next > 7.85 ? 8 : next, ratio);
+  },
+  { passive: false }
+);
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (canvas.setPointerCapture) {
+    try { canvas.setPointerCapture(e.pointerId); } catch {}
+  }
+  const rect = canvas.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+  const vp = getViewport();
+  const downMs = Math.round(vp.startMs + ratio * vp.windowMs);
+
+  if (waveformZoom > 1 || e.shiftKey || e.button === 1) {
+    dragSession = {
+      mode: 'pan-or-click',
+      downX: e.clientX,
+      downMs,
+      downStartMs: vp.startMs,
+      moved: false,
+    };
+    return;
+  }
+
+  dragSession = { mode: 'scrub' };
+  seekFromMs(downMs);
 });
 
-function toMs(t) {
-  const m = /^(\\d+):(\\d{1,2}):(\\d{1,2})[.:,](\\d{1,3})$/.exec((t || '').trim());
-  if (!m) return 0;
-  const ms = m[4].length === 3 ? Number(m[4]) : Number(m[4].padEnd(2, '0')) * 10;
-  return Number(m[1]) * 3600000 + Number(m[2]) * 60000 + Number(m[3]) * 1000 + ms;
+canvas.addEventListener('pointermove', (e) => {
+  if (!dragSession) return;
+  const rect = canvas.getBoundingClientRect();
+  const vp = getViewport();
+  if (dragSession.mode === 'pan-or-click') {
+    const dx = e.clientX - dragSession.downX;
+    if (!dragSession.moved && Math.abs(dx) <= 4) return;
+    dragSession.moved = true;
+    const deltaMs = -(dx / Math.max(1, rect.width)) * vp.windowMs;
+    viewStartMs = Math.max(0, Math.min(vp.maxStart, dragSession.downStartMs + deltaMs));
+    drawPeaks();
+    return;
+  }
+  if (dragSession.mode === 'scrub') {
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    seekFromMs(vp.startMs + ratio * vp.windowMs);
+  }
+});
+
+function endCanvasDrag(e) {
+  if (!dragSession) return;
+  const finished = dragSession;
+  dragSession = null;
+  if (canvas.hasPointerCapture && canvas.hasPointerCapture(e.pointerId)) {
+    try { canvas.releasePointerCapture(e.pointerId); } catch {}
+  }
+  if (finished.mode === 'pan-or-click' && !finished.moved) {
+    seekFromMs(finished.downMs);
+  }
+}
+
+canvas.addEventListener('pointerup', endCanvasDrag);
+canvas.addEventListener('pointercancel', endCanvasDrag);
+
+function toMs(t, format) {
+  const fmtMode = format || docFormat || 'ass';
+  const cleaned = (t || '').trim();
+  const full = /^(\\d+):(\\d{1,2}):(\\d{1,2})[.:,](\\d{1,3})$/.exec(cleaned);
+  if (full) {
+    const frac = full[4];
+    const ms =
+      fmtMode === 'ass'
+        ? frac.length === 3
+          ? Number(frac)
+          : Number(frac) * 10
+        : Number(frac.padEnd(3, '0').slice(0, 3));
+    return Number(full[1]) * 3600000 + Number(full[2]) * 60000 + Number(full[3]) * 1000 + ms;
+  }
+  const shortVtt = /^(\\d{1,2}):(\\d{1,2})[.,](\\d{1,3})$/.exec(cleaned);
+  if (shortVtt) {
+    const frac = shortVtt[3];
+    const ms =
+      fmtMode === 'ass'
+        ? frac.length === 3
+          ? Number(frac)
+          : Number(frac) * 10
+        : Number(frac.padEnd(3, '0').slice(0, 3));
+    return Number(shortVtt[1]) * 60000 + Number(shortVtt[2]) * 1000 + ms;
+  }
+  return 0;
 }
 
 function fmt(ms) {
@@ -2045,9 +3456,33 @@ function fmt(ms) {
   return [hr, min, s].map((n) => String(n).padStart(2, '0')).join(':') + '.' + String(cs).padStart(2, '0');
 }
 
+function fmtAssShort(ms) {
+  const clamped = Math.max(0, Math.round(ms));
+  const totalCs = Math.round(clamped / 10);
+  const cs = totalCs % 100;
+  const totalSec = Math.floor(totalCs / 100);
+  const sec = totalSec % 60;
+  const totalMin = Math.floor(totalSec / 60);
+  const min = totalMin % 60;
+  const hr = Math.floor(totalMin / 60);
+  return hr + ':' + String(min).padStart(2, '0') + ':' + String(sec).padStart(2, '0') + '.' + String(cs).padStart(2, '0');
+}
+
+function fmtSrtOrVtt(ms, sep) {
+  const clamped = Math.max(0, Math.round(ms));
+  const msPart = clamped % 1000;
+  const totalSec = Math.floor(clamped / 1000);
+  const sec = totalSec % 60;
+  const totalMin = Math.floor(totalSec / 60);
+  const min = totalMin % 60;
+  const hr = Math.floor(totalMin / 60);
+  return [hr, min, sec].map((n) => String(n).padStart(2, '0')).join(':') + sep + String(msPart).padStart(3, '0');
+}
+
 function parseRows(content, format) {
-  if (format === 'srt' || format === 'vtt') {
-    const blocks = content.replace(/^WEBVTT[^\\n]*\\n*/i, '').trim().split(/\\n{2,}/);
+  const fmtMode = format || 'ass';
+  if (fmtMode === 'srt' || fmtMode === 'vtt') {
+    const blocks = String(content || '').replace(/^WEBVTT[^\\n]*\\n*/i, '').trim().split(/\\n{2,}/);
     const rows = [];
     for (const block of blocks) {
       const lines = block.split(/\\r?\\n/);
@@ -2055,14 +3490,167 @@ function parseRows(content, format) {
       if (arrowIdx === -1) continue;
       const [start, endPart] = lines[arrowIdx].split('-->').map((s) => s.trim());
       const end = (endPart || '').split(/\\s+/)[0];
-      rows.push({ lineNumber: rows.length + 1, layer: 0, start, end, startMs: toMs(start), endMs: toMs(end), text: lines.slice(arrowIdx + 1).join(' ') });
+      rows.push({
+        lineNumber: rows.length + 1,
+        layer: 0,
+        start,
+        end,
+        startMs: toMs(start, fmtMode),
+        endMs: toMs(end, fmtMode),
+        style: 'Default',
+        text: lines.slice(arrowIdx + 1).join(' '),
+      });
     }
     return rows;
   }
-  return content.split(/\\r?\\n/).filter((l) => l.startsWith('Dialogue:')).map((line, i) => {
+  return String(content || '').split(/\\r?\\n/).filter((l) => l.startsWith('Dialogue:')).map((line, i) => {
     const parts = line.slice(9).trim().split(',');
-    return { lineNumber: i + 1, layer: parts[0], start: parts[1], end: parts[2], startMs: toMs(parts[1]), endMs: toMs(parts[2]), text: parts.slice(9).join(',') };
+    return {
+      lineNumber: i + 1,
+      layer: parts[0],
+      start: parts[1],
+      end: parts[2],
+      startMs: toMs(parts[1], 'ass'),
+      endMs: toMs(parts[2], 'ass'),
+      style: parts[3] || 'Default',
+      text: parts.slice(9).join(','),
+    };
   });
+}
+
+function serializeAsTarget(targetFormat) {
+  if (targetFormat === 'ass') {
+    if (rawDocumentText && rawDocumentText.includes('[Events]')) {
+      return rawDocumentText;
+    }
+    const header = [
+      '[Script Info]',
+      'ScriptType: v4.00+',
+      'PlayResX: 1920',
+      'PlayResY: 1080',
+      '',
+      '[V4+ Styles]',
+      'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+      'Style: Default,Plus Jakarta Sans,52,&H00FAFAFA,&H0052525B,&H0009090B,&H8009090B,0,0,0,0,100,100,0,0,1,2,0,2,24,24,48,1',
+      '',
+      '[Events]',
+      'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    ];
+    const events = parsedRows.map((r) =>
+      'Dialogue: ' + (r.layer || 0) + ',' + fmtAssShort(r.startMs) + ',' + fmtAssShort(r.endMs) + ',' + (r.style || 'Default') + ',,0,0,0,,' + (r.text || '')
+    );
+    return header.concat(events).join('\\n');
+  }
+  if (targetFormat === 'srt') {
+    return parsedRows.map((r, i) =>
+      (i + 1) + '\\n' + fmtSrtOrVtt(r.startMs, ',') + ' --> ' + fmtSrtOrVtt(r.endMs, ',') + '\\n' + String(r.text || '').replace(/\\{[^}]*\\}/g, '').replace(/\\\\N/g, '\\n')
+    ).join('\\n\\n');
+  }
+  if (targetFormat === 'vtt') {
+    const body = parsedRows.map((r) =>
+      fmtSrtOrVtt(r.startMs, '.') + ' --> ' + fmtSrtOrVtt(r.endMs, '.') + '\\n' + String(r.text || '').replace(/\\{[^}]*\\}/g, '').replace(/\\\\N/g, '\\n')
+    ).join('\\n\\n');
+    return 'WEBVTT\\n\\n' + body;
+  }
+  if (targetFormat === 'lua') {
+    return [
+      '-- Aegisub Automation 4 Lua Macro',
+      'script_name = "Subtitle Studio Batch Sync"',
+      'script_description = "Syncs selected dialogue lines with \\\\kf karaoke tags"',
+      'include("karaskel.lua")',
+      '',
+      'function process_lines(subs, sel)',
+      '  for _, i in ipairs(sel) do',
+      '    local line = subs[i]',
+      '    if line.class == "dialogue" then',
+      '      subs[i] = line',
+      '    end',
+      '  end',
+      '  aegisub.set_undo_point(script_name)',
+      'end',
+      'aegisub.register_macro(script_name, script_description, process_lines)',
+    ].join('\\n');
+  }
+  return [
+    '# Python pysubs2 Multi-Format Subtitle Script',
+    'import pysubs2',
+    '',
+    'def sync_karaoke(path: str) -> None:',
+    '    subs = pysubs2.load(path)',
+    '    for line in subs:',
+    '        words = line.plaintext.split()',
+    '        if words:',
+    '            cs = max(1, (line.end - line.start) // 10 // len(words))',
+    '            line.text = " ".join(f"{{\\\\kf{cs}}}{w}" for w in words)',
+    '    subs.save(path)',
+  ].join('\\n');
+}
+
+function updateAssCueText(lineNumber, nextText) {
+  if (docFormat === 'ass' || rawDocumentText.includes('Dialogue:')) {
+    let idx = 0;
+    const next = String(rawDocumentText || '').split(/\\r?\\n/).map((line) => {
+      if (!line.startsWith('Dialogue:')) return line;
+      idx++;
+      if (idx !== lineNumber) return line;
+      const parts = line.slice(9).trimStart().split(',');
+      return 'Dialogue: ' + parts.slice(0, 9).join(',') + ',' + nextText;
+    }).join('\\n');
+    vscode.postMessage({ type: 'updateSubtitleContent', content: next });
+    return;
+  }
+  const cloned = parsedRows.map((r) => (r.lineNumber === lineNumber ? Object.assign({}, r, { text: nextText }) : r));
+  parsedRows = cloned;
+  vscode.postMessage({ type: 'updateSubtitleContent', content: serializeAsTarget(docFormat) });
+}
+
+function splitRowKaraoke(row) {
+  const plain = String(row.text || '').replace(/\\{[^}]*\\}/g, '').trim();
+  const words = plain.split(/\\s+/).filter(Boolean);
+  if (words.length === 0) return;
+  const totalCs = Math.max(words.length, Math.round(Math.max(100, row.endMs - row.startMs) / 10));
+  const perWord = Math.max(1, Math.floor(totalCs / words.length));
+  const rem = totalCs - perWord * words.length;
+  const tagged = words.map((w, i) => '{\\\\kf' + (perWord + (i === words.length - 1 ? rem : 0)) + '}' + w).join(' ');
+  updateAssCueText(row.lineNumber, '{\\\\fad(120,120)}' + tagged);
+}
+
+function deleteRow(lineNumber) {
+  if (docFormat === 'ass' || rawDocumentText.includes('Dialogue:')) {
+    let idx = 0;
+    const next = String(rawDocumentText || '').split(/\\r?\\n/).filter((line) => {
+      if (!line.startsWith('Dialogue:')) return true;
+      idx++;
+      return idx !== lineNumber;
+    }).join('\\n');
+    vscode.postMessage({ type: 'updateSubtitleContent', content: next });
+    return;
+  }
+  parsedRows = parsedRows.filter((r) => r.lineNumber !== lineNumber);
+  vscode.postMessage({ type: 'updateSubtitleContent', content: serializeAsTarget(docFormat) });
+}
+
+function addSubtitleLine() {
+  const lastEnd = parsedRows.length > 0 ? parsedRows[parsedRows.length - 1].endMs : playheadMs;
+  const startMs = Math.max(0, lastEnd);
+  const endMs = startMs + 2500;
+  if (docFormat === 'ass' || rawDocumentText.includes('[Events]')) {
+    const newLine = 'Dialogue: 0,' + fmtAssShort(startMs) + ',' + fmtAssShort(endMs) + ',Default,,0,0,0,,New subtitle line';
+    const next = (rawDocumentText || serializeAsTarget('ass')).trimEnd() + '\\n' + newLine + '\\n';
+    vscode.postMessage({ type: 'updateSubtitleContent', content: next });
+    return;
+  }
+  parsedRows.push({
+    lineNumber: parsedRows.length + 1,
+    layer: 0,
+    start: fmtSrtOrVtt(startMs, docFormat === 'srt' ? ',' : '.'),
+    end: fmtSrtOrVtt(endMs, docFormat === 'srt' ? ',' : '.'),
+    startMs,
+    endMs,
+    style: 'Default',
+    text: 'New subtitle line',
+  });
+  vscode.postMessage({ type: 'updateSubtitleContent', content: serializeAsTarget(docFormat) });
 }
 
 function publishState() {
@@ -2079,107 +3667,261 @@ function publishState() {
 
 function renderGrid() {
   lineCount.textContent = parsedRows.length + ' lines';
-  assRows.innerHTML = parsedRows.map((row) =>
-    \`<tr data-line="\${row.lineNumber}" class="\${row.lineNumber === selectedLineNumber ? 'selected' : ''}"><td class="mono">\${row.lineNumber}</td><td class="mono">\${row.layer}</td><td class="mono">\${row.start}</td><td class="mono">\${row.end}</td><td class="mono">\${row.text}</td></tr>\`
-  ).join('');
-  assRows.querySelectorAll('tr').forEach((tr) => {
+  const q = searchQuery.trim().toLowerCase();
+  const visibleRows = q
+    ? parsedRows.filter((r) =>
+        String(r.text || '').toLowerCase().includes(q) ||
+        String(r.style || '').toLowerCase().includes(q) ||
+        String(r.lineNumber).includes(q)
+      )
+    : parsedRows;
+
+  const frag = document.createDocumentFragment();
+  if (visibleRows.length === 0) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 6;
+    td.className = 'empty-cell';
+    td.textContent = q
+      ? 'No subtitle lines match filter "' + q + '".'
+      : 'No subtitle dialogue lines found.';
+    tr.appendChild(td);
+    frag.appendChild(tr);
+    assRows.replaceChildren(frag);
+    return;
+  }
+
+  visibleRows.forEach((row) => {
+    const tr = document.createElement('tr');
+    tr.dataset.line = String(row.lineNumber);
+    if (row.lineNumber === selectedLineNumber) tr.className = 'selected';
+
+    [row.lineNumber, row.layer, row.start, row.end, row.text].forEach((val) => {
+      const td = document.createElement('td');
+      td.className = 'mono';
+      td.textContent = String(val ?? '');
+      tr.appendChild(td);
+    });
+
+    const actTd = document.createElement('td');
+    actTd.className = 'col-actions';
+    const actWrap = document.createElement('div');
+    actWrap.className = 'row-actions';
+
+    const kfBtn = document.createElement('button');
+    kfBtn.type = 'button';
+    kfBtn.className = 'btn-secondary row-action-btn mono';
+    kfBtn.title = 'Split words into \\\\kf karaoke tags';
+    kfBtn.textContent = '\\\\kf';
+    kfBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      splitRowKaraoke(row);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn-secondary row-action-btn';
+    delBtn.title = 'Delete line ' + row.lineNumber;
+    delBtn.setAttribute('aria-label', 'Delete line ' + row.lineNumber);
+    delBtn.appendChild(createTrashSvg());
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteRow(row.lineNumber);
+    });
+
+    actWrap.append(kfBtn, delBtn);
+    actTd.appendChild(actWrap);
+    tr.appendChild(actTd);
+
     tr.addEventListener('click', () => {
-      selectedLineNumber = Number(tr.getAttribute('data-line'));
-      const sel = parsedRows.find((r) => r.lineNumber === selectedLineNumber);
-      if (sel) {
-        playheadMs = sel.startMs;
-        seeker.value = String(playheadMs / 1000);
-        if (videoEl.src) videoEl.currentTime = playheadMs / 1000;
-      }
+      selectedLineNumber = row.lineNumber;
+      playheadMs = row.startMs;
+      seeker.value = String(playheadMs / 1000);
+      if (videoEl.src) videoEl.currentTime = playheadMs / 1000;
       renderSyncedViews();
       publishState();
     });
+    frag.appendChild(tr);
   });
+  assRows.replaceChildren(frag);
+}
+
+function renderActiveView() {
+  if (!gridView || !codeView) return;
+  if (activeTab === 'grid') {
+    gridView.classList.remove('hidden');
+    codeView.classList.add('hidden');
+    renderGrid();
+    return;
+  }
+  gridView.classList.add('hidden');
+  codeView.classList.remove('hidden');
+  const titles = {
+    ass: 'Raw .ass Source',
+    srt: 'SubRip (.srt) Export',
+    vtt: 'WebVTT (.vtt) Export',
+    lua: 'Aegisub Lua Automation 4 Macro',
+    python: 'Python pysubs2 Batch Script',
+  };
+  if (codeViewTitle) codeViewTitle.textContent = titles[activeTab] || 'Source';
+  if (codeOutput) codeOutput.textContent = serializeAsTarget(activeTab);
 }
 
 function renderSyncedViews() {
   timecode.textContent = fmt(playheadMs);
-  renderGrid();
+  renderActiveView();
   const active = parsedRows.find((r) => playheadMs >= r.startMs && playheadMs <= r.endMs);
   if (!active) {
-    overlay.innerHTML = '';
+    overlay.replaceChildren();
   } else {
     const elapsed = playheadMs - active.startMs;
     let offset = 0;
-    const html = active.text.replace(/\\{([^}]*)\\}([^{]*)/g, (_, tags, word) => {
+    const frag = document.createDocumentFragment();
+    const blockRegex = /\\{([^}]*)\\}([^{]*)/g;
+    let match;
+    let matchedAny = false;
+    while ((match = blockRegex.exec(active.text)) !== null) {
+      matchedAny = true;
+      const tags = match[1];
+      const word = match[2];
       const k = /\\\\(?:kf|ko|k|K)(\\d+)/.exec(tags);
       const dur = k ? Number(k[1]) * 10 : 0;
       const done = dur === 0 || elapsed >= offset + dur / 2;
       offset += dur;
-      return \`<span class="\${done ? 'k-done' : 'k-pending'}">\${word}</span>\`;
-    });
-    overlay.innerHTML = html === active.text ? active.text.replace(/\\{[^}]*\\}/g, '') : html;
+      if (word) {
+        const span = document.createElement('span');
+        span.className = done ? 'k-done' : 'k-pending';
+        span.textContent = word;
+        frag.appendChild(span);
+      }
+    }
+    if (matchedAny) {
+      overlay.replaceChildren(frag);
+    } else {
+      overlay.textContent = active.text.replace(/\\{[^}]*\\}/g, '');
+    }
   }
   drawPeaks();
 }
 
 function drawPeaks() {
   const ctx = canvas.getContext('2d');
-  canvas.width = canvas.clientWidth;
-  canvas.height = canvas.clientHeight;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (w === 0 || h === 0) return;
+  canvas.width = w;
+  canvas.height = h;
   ctx.fillStyle = '#09090b';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, w, h);
+
+  const vp = getViewport();
+  const msToX = (ms) => ((ms - vp.startMs) / vp.windowMs) * w;
+
+  // Time grid lines
+  const stepMs = waveformZoom >= 6 ? 250 : waveformZoom >= 3 ? 500 : 1000;
+  const firstTick = Math.ceil(vp.startMs / stepMs) * stepMs;
+  ctx.font = '10px monospace';
+  ctx.fillStyle = '#52525b';
+  for (let t = firstTick; t <= vp.endMs; t += stepMs) {
+    const x = msToX(t);
+    const whole = t % 1000 === 0;
+    ctx.strokeStyle = whole ? '#1f1f24' : '#141418';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
+    ctx.stroke();
+    if (whole || waveformZoom >= 4) {
+      ctx.fillText(whole ? (t / 1000) + 's' : (t / 1000).toFixed(1) + 's', x + 3, 11);
+    }
+  }
 
   const sel = parsedRows.find((r) => r.lineNumber === selectedLineNumber);
-  if (sel && durationMs > 0) {
-    const x1 = (sel.startMs / durationMs) * canvas.width;
-    const x2 = (sel.endMs / durationMs) * canvas.width;
+  if (sel && sel.endMs >= vp.startMs && sel.startMs <= vp.endMs) {
+    const x1 = Math.max(0, msToX(sel.startMs));
+    const x2 = Math.min(w, msToX(sel.endMs));
     ctx.fillStyle = 'rgba(250, 250, 250, 0.08)';
-    ctx.fillRect(x1, 0, Math.max(2, x2 - x1), canvas.height);
+    ctx.fillRect(x1, 0, Math.max(2, x2 - x1), h);
     let offset = 0;
     const kMatches = [...sel.text.matchAll(/\\\\(?:kf|ko|k|K)(\\d+)/g)];
     ctx.strokeStyle = '#71717a';
     for (const m of kMatches) {
       offset += Number(m[1]) * 10;
-      const kx = ((sel.startMs + offset) / durationMs) * canvas.width;
-      ctx.beginPath();
-      ctx.moveTo(kx, 8);
-      ctx.lineTo(kx, canvas.height - 8);
-      ctx.stroke();
+      const kx = msToX(sel.startMs + offset);
+      if (kx > x1 && kx < x2) {
+        ctx.beginPath();
+        ctx.moveTo(kx, 8);
+        ctx.lineTo(kx, h - 8);
+        ctx.stroke();
+      }
     }
   }
 
-  ctx.fillStyle = '#e4e4e7';
-  const mid = canvas.height / 2;
-  const barW = Math.max(1, canvas.width / Math.max(1, waveformPeaks.length));
-  waveformPeaks.forEach((p, i) => {
-    const h = Math.max(2, p * canvas.height * 0.85);
-    ctx.fillRect(i * barW, mid - h / 2, Math.max(1, barW - 1), h);
-  });
+  if (waveformPeaks.length > 0) {
+    const mid = h / 2;
+    const startIdx = Math.floor((vp.startMs / vp.safeDur) * waveformPeaks.length);
+    const endIdx = Math.min(waveformPeaks.length, Math.ceil((vp.endMs / vp.safeDur) * waveformPeaks.length));
+    const visibleCount = Math.max(1, endIdx - startIdx);
+    const barW = Math.max(1, w / visibleCount);
+    for (let i = 0; i < visibleCount; i++) {
+      const idx = startIdx + i;
+      const p = waveformPeaks[idx] || 0;
+      const barTime = (idx / waveformPeaks.length) * vp.safeDur;
+      const bx = msToX(barTime);
+      const bh = Math.max(2, p * h * 0.82);
+      ctx.fillStyle = barTime <= playheadMs ? '#fafafa' : '#52525b';
+      ctx.fillRect(bx, mid - bh / 2, Math.max(1, barW - 1), bh);
+    }
+  }
 
-  if (durationMs > 0) {
-    const px = (playheadMs / durationMs) * canvas.width;
+  const px = msToX(playheadMs);
+  if (px >= 0 && px <= w) {
     ctx.strokeStyle = '#fafafa';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(px, 0);
-    ctx.lineTo(px, canvas.height);
+    ctx.lineTo(px, h);
     ctx.stroke();
+  }
+
+  if (waveformZoom > 1) {
+    const thumbX = (vp.startMs / vp.safeDur) * w;
+    const thumbW = Math.max(20, (vp.windowMs / vp.safeDur) * w);
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(0, h - 4, w, 4);
+    ctx.fillStyle = '#a1a1aa';
+    ctx.fillRect(thumbX, h - 4, thumbW, 4);
   }
 }
 
 window.addEventListener('message', (event) => {
   const msg = event.data;
   if (msg.type === 'syncSubtitleDocument') {
-    formatLabel.textContent = (msg.format || 'ass').toUpperCase();
-    parsedRows = parseRows(msg.content, msg.format || 'ass');
-    if (window.assModals) window.assModals.syncContent(msg.content, msg.format || 'ass');
+    docFormat = msg.format || 'ass';
+    rawDocumentText = String(msg.content || '');
+    if (formatLabel) formatLabel.textContent = docFormat.toUpperCase();
+    if (formatSelect) formatSelect.value = docFormat;
+    parsedRows = parseRows(rawDocumentText, docFormat);
+    if (window.assModals) window.assModals.syncContent(rawDocumentText, docFormat);
     renderSyncedViews();
   } else if (msg.type === 'styleLibraryLoaded') {
     if (window.assModals) window.assModals.setLibrary(msg.styles);
   } else if (msg.type === 'mergeImportedStyles') {
     if (window.assModals) window.assModals.mergeLibrary(msg.styles);
   } else if (msg.type === 'mediaLoaded') {
+    videoEl.pause();
+    videoEl.removeAttribute('src');
+    videoEl.load();
     videoEl.src = msg.mediaUri;
+    videoEl.load();
+    if (mediaStatus) mediaStatus.textContent = msg.fileName ? '· ' + msg.fileName : '';
     durationMs = Math.round((msg.durationSec || 16) * 1000);
     seeker.max = String(msg.durationSec || 100);
     audioDuration.textContent = fmt(durationMs);
     waveformPeaks = msg.waveformPeaks || [];
+    waveformZoom = 1;
+    viewStartMs = 0;
+    updateZoomControls();
     renderSyncedViews();
     publishState();
   }
@@ -2271,12 +4013,59 @@ esbuild.*
 node_modules/**
 `;
 
+  const launchJson = JSON.stringify(
+    {
+      version: '0.2.0',
+      configurations: [
+        {
+          name: 'Run Extension',
+          type: 'extensionHost',
+          request: 'launch',
+          args: ['--extensionDevelopmentPath=\${workspaceFolder}'],
+          outFiles: ['\${workspaceFolder}/dist/**/*.js'],
+          preLaunchTask: 'npm: watch',
+        },
+      ],
+    },
+    null,
+    2
+  );
+
+  const tasksJson = JSON.stringify(
+    {
+      version: '2.0.0',
+      tasks: [
+        {
+          type: 'npm',
+          script: 'watch',
+          isBackground: true,
+          problemMatcher: '$esbuild-watch',
+          group: { kind: 'build', isDefault: true },
+        },
+      ],
+    },
+    null,
+    2
+  );
+
   generated.push(
     {
       path: '.vscodeignore',
       language: 'ignore',
       purpose: 'VSIX Packaging Rules (Excludes node_modules, TypeScript Sources & Maps)',
       content: vscodeIgnore,
+    },
+    {
+      path: '.vscode/launch.json',
+      language: 'json',
+      purpose: 'F5 Extension Development Host Launch Profile (Excluded from VSIX)',
+      content: launchJson,
+    },
+    {
+      path: '.vscode/tasks.json',
+      language: 'json',
+      purpose: 'Background esbuild Watch Task for F5 Live Testing (Excluded from VSIX)',
+      content: tasksJson,
     },
     {
       path: 'webview/index.html',

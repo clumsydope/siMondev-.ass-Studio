@@ -52,11 +52,19 @@ export function WorkbenchShell() {
   const [uploadedPeaks, setUploadedPeaks] = useState<number[] | null>(null);
 
   const [extConfig, setExtConfig] = useState<ExtensionBlueprintConfig>(DEFAULT_EXTENSION_CONFIG);
+  const [colSplitPct, setColSplitPct] = useState<number>(50);
+  const [rowSplitPct, setRowSplitPct] = useState<number>(48);
+  const [activeSplitter, setActiveSplitter] = useState<'col' | 'row' | null>(null);
+  const [isPlayingLine, setIsPlayingLine] = useState<boolean>(false);
 
+  const testbenchGridRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const lastFrameTsRef = useRef<number | null>(null);
   const lastSynthBeatRef = useRef<number>(-1);
+  const lastUploadedFileRef = useRef<File | null>(null);
+  const webmFallbackTriedRef = useRef<boolean>(false);
+  const playLineStopMsRef = useRef<number | null>(null);
 
   const peaks = useMemo(
     () => uploadedPeaks ?? generateDemoWaveformPeaks(assDoc),
@@ -117,8 +125,20 @@ export function WorkbenchShell() {
     const step = (ts: number) => {
       if (mediaUrl && videoEl) {
         const vidMs = Math.round(videoEl.currentTime * 1000);
+        const stopTarget = playLineStopMsRef.current;
+        if (stopTarget !== null && vidMs >= stopTarget) {
+          videoEl.pause();
+          videoEl.currentTime = stopTarget / 1000;
+          playLineStopMsRef.current = null;
+          setIsPlayingLine(false);
+          setCurrentTimeMs(stopTarget);
+          setIsPlaying(false);
+          return;
+        }
         setCurrentTimeMs(vidMs);
         if (videoEl.ended) {
+          playLineStopMsRef.current = null;
+          setIsPlayingLine(false);
           setIsPlaying(false);
           return;
         }
@@ -127,7 +147,16 @@ export function WorkbenchShell() {
           const delta = (ts - lastFrameTsRef.current) * playbackRate;
           setCurrentTimeMs((prev) => {
             const next = prev + delta;
+            const stopTarget = playLineStopMsRef.current;
+            if (stopTarget !== null && next >= stopTarget) {
+              playLineStopMsRef.current = null;
+              setIsPlayingLine(false);
+              setIsPlaying(false);
+              return stopTarget;
+            }
             if (next >= durationMs) {
+              playLineStopMsRef.current = null;
+              setIsPlayingLine(false);
               setIsPlaying(false);
               return durationMs;
             }
@@ -149,7 +178,7 @@ export function WorkbenchShell() {
     };
   }, [isPlaying, mediaUrl, playbackRate, durationMs, triggerDemoPulse]);
 
-  const handleSeek = useCallback(
+  const seekPlayheadInternal = useCallback(
     (ms: number) => {
       const clamped = Math.max(0, Math.min(durationMs, ms));
       setCurrentTimeMs(clamped);
@@ -161,15 +190,136 @@ export function WorkbenchShell() {
     [durationMs, mediaUrl]
   );
 
+  const handleSeek = useCallback(
+    (ms: number) => {
+      playLineStopMsRef.current = null;
+      setIsPlayingLine(false);
+      seekPlayheadInternal(ms);
+    },
+    [seekPlayheadInternal]
+  );
+
+  const handleStepLine = useCallback(
+    (delta: -1 | 1) => {
+      if (assDoc.events.length === 0) return;
+      const curIdx = assDoc.events.findIndex((ev) => ev.id === selectedLineId);
+      const nextIdx =
+        curIdx === -1
+          ? 0
+          : Math.max(0, Math.min(assDoc.events.length - 1, curIdx + delta));
+      const target = assDoc.events[nextIdx];
+      if (!target) return;
+      playLineStopMsRef.current = null;
+      setIsPlayingLine(false);
+      setSelectedLineId(target.id);
+      seekPlayheadInternal(target.startMs);
+    },
+    [assDoc.events, selectedLineId, seekPlayheadInternal]
+  );
+
+  const handlePlayCurrentLine = useCallback(() => {
+    if (assDoc.events.length === 0) return;
+    const target =
+      assDoc.events.find((ev) => ev.id === selectedLineId) ??
+      assDoc.events.find((ev) => currentTimeMs >= ev.startMs && currentTimeMs <= ev.endMs) ??
+      assDoc.events[0];
+    if (!target) return;
+    const startMs = Math.max(0, Math.min(durationMs, target.startMs));
+    const endMs = Math.max(startMs + 50, Math.min(durationMs, target.endMs));
+    setSelectedLineId(target.id);
+    playLineStopMsRef.current = endMs;
+    setIsPlayingLine(true);
+    seekPlayheadInternal(startMs);
+    setIsPlaying(true);
+  }, [assDoc.events, selectedLineId, currentTimeMs, durationMs, seekPlayheadInternal]);
+
+  const startSplitterDrag = useCallback(
+    (axis: 'col' | 'row', e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const grid = testbenchGridRef.current;
+      if (!grid) return;
+      const rect = grid.getBoundingClientRect();
+      setActiveSplitter(axis);
+
+      const onMove = (ev: PointerEvent) => {
+        if (axis === 'col') {
+          const pct = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+          setColSplitPct(Number(Math.max(25, Math.min(75, pct)).toFixed(1)));
+        } else {
+          const pct = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+          setRowSplitPct(Number(Math.max(28, Math.min(74, pct)).toFixed(1)));
+        }
+      };
+
+      const onUp = () => {
+        setActiveSplitter(null);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    []
+  );
+
+  const prepareViaServerFfmpeg = async (file: File, format: 'mp4' | 'webm') => {
+    setMediaName(`Preparing ${file.name} via FFmpeg (${format.toUpperCase()})...`);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('format', format);
+      const res = await fetch('/api/media/prepare', { method: 'POST', body: formData });
+      const data = (await res.json()) as {
+        mediaUrl?: string;
+        durationSec?: number;
+        waveformPeaks?: number[];
+        videoCodec?: string;
+        audioCodec?: string;
+        container?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.mediaUrl) {
+        throw new Error(data.error || 'FFmpeg remuxing failed');
+      }
+      setMediaUrl(data.mediaUrl);
+      setDurationMs(Math.max(1000, Math.round((data.durationSec || 16) * 1000)));
+      setUploadedPeaks(Array.isArray(data.waveformPeaks) ? data.waveformPeaks : null);
+      setMediaName(
+        `${file.name} · ${data.videoCodec ?? 'video'}→${data.container ?? format} · ${data.audioCodec ?? 'audio'}`
+      );
+    } catch (err) {
+      setMediaName(
+        `${file.name} · FFmpeg error: ${err instanceof Error ? err.message : 'failed'}`
+      );
+    }
+  };
+
   const handleUploadMedia = async (file: File) => {
-    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
-    const objectUrl = URL.createObjectURL(file);
+    if (mediaUrl?.startsWith('blob:')) URL.revokeObjectURL(mediaUrl);
+    lastUploadedFileRef.current = file;
+    webmFallbackTriedRef.current = false;
     setIsPlaying(false);
-    setMediaUrl(objectUrl);
-    setMediaName(file.name);
     setCurrentTimeMs(0);
 
-    // Read duration via temporary media element
+    const ext = file.name.toLowerCase();
+    const needsFfmpegContainer =
+      ext.endsWith('.mkv') ||
+      ext.endsWith('.avi') ||
+      ext.endsWith('.ts') ||
+      ext.endsWith('.flv') ||
+      ext.endsWith('.wmv');
+
+    if (needsFfmpegContainer) {
+      setMediaUrl(null);
+      await prepareViaServerFfmpeg(file, 'mp4');
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    setMediaUrl(objectUrl);
+    setMediaName(file.name);
+
     const tempEl = document.createElement('video');
     tempEl.preload = 'metadata';
     tempEl.src = objectUrl;
@@ -179,7 +329,6 @@ export function WorkbenchShell() {
       }
     };
 
-    // Decode waveform peaks via Web Audio API
     try {
       const buf = await file.arrayBuffer();
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -201,12 +350,21 @@ export function WorkbenchShell() {
       setDurationMs(Math.round(decoded.duration * 1000));
       await ctx.close();
     } catch {
-      setUploadedPeaks(null);
+      await prepareViaServerFfmpeg(file, 'mp4');
     }
   };
 
+  const handleMediaError = () => {
+    const file = lastUploadedFileRef.current;
+    if (!file || webmFallbackTriedRef.current) return;
+    webmFallbackTriedRef.current = true;
+    void prepareViaServerFfmpeg(file, 'webm');
+  };
+
   const handleResetDemoMedia = () => {
-    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+    if (mediaUrl?.startsWith('blob:')) URL.revokeObjectURL(mediaUrl);
+    lastUploadedFileRef.current = null;
+    webmFallbackTriedRef.current = false;
     setIsPlaying(false);
     setMediaUrl(null);
     setMediaName('Built-in Demo Karaoke (16.0s)');
@@ -306,7 +464,7 @@ export function WorkbenchShell() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${extConfig.extensionSlug || 'ass-karaoke-studio'}-vscode-ext.zip`;
+    a.download = 'ssa-karaoke-studio-vscode-ext.zip';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -428,7 +586,16 @@ export function WorkbenchShell() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div
+              ref={testbenchGridRef}
+              className="grid grid-cols-1 gap-3 lg:gap-0 testbench-split-grid lg:min-h-[760px]"
+              style={
+                {
+                  '--wb-col-pct': `${colSplitPct}%`,
+                  '--wb-row-pct': `${rowSplitPct}%`,
+                } as React.CSSProperties
+              }
+            >
               <VideoMonitorPane
                 lines={assDoc.events}
                 styles={assDoc.styles}
@@ -438,13 +605,42 @@ export function WorkbenchShell() {
                 playbackRate={playbackRate}
                 mediaUrl={mediaUrl}
                 mediaName={mediaName}
-                onTogglePlay={() => setIsPlaying((p) => !p)}
+                hasLines={assDoc.events.length > 0}
+                isPlayingLine={isPlayingLine}
+                onTogglePlay={() => {
+                  playLineStopMsRef.current = null;
+                  setIsPlayingLine(false);
+                  setIsPlaying((p) => !p);
+                }}
+                onPlayCurrentLine={handlePlayCurrentLine}
+                onPrevLine={() => handleStepLine(-1)}
+                onNextLine={() => handleStepLine(1)}
                 onSeek={handleSeek}
                 onRateChange={setPlaybackRate}
                 onUploadMedia={handleUploadMedia}
                 onResetDemoMedia={handleResetDemoMedia}
+                onMediaError={handleMediaError}
                 videoRef={videoRef}
               />
+
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize video preview and waveform panes"
+                tabIndex={0}
+                onPointerDown={(e) => startSplitterDrag('col', e)}
+                onDoubleClick={() => setColSplitPct(50)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowLeft') setColSplitPct((p) => Math.max(25, p - 2));
+                  if (e.key === 'ArrowRight') setColSplitPct((p) => Math.min(75, p + 2));
+                }}
+                title="Drag to resize Video and Waveform width (double-click to reset)"
+                className={`hidden lg:flex items-center justify-center cursor-col-resize select-none touch-none transition-colors ${
+                  activeSplitter === 'col' ? 'bg-[#FAFAFA]' : 'bg-[#09090B] hover:bg-[#3F3F46]'
+                }`}
+              >
+                <div className="w-px h-8 bg-[#52525B]" />
+              </div>
 
               <AudioWaveformPane
                 peaks={peaks}
@@ -457,11 +653,31 @@ export function WorkbenchShell() {
                 onAdjustLineTiming={handleAdjustLineTiming}
               />
 
-              <div className="lg:col-span-2">
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize media row and subtitle grid height"
+                tabIndex={0}
+                onPointerDown={(e) => startSplitterDrag('row', e)}
+                onDoubleClick={() => setRowSplitPct(48)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowUp') setRowSplitPct((p) => Math.max(28, p - 2));
+                  if (e.key === 'ArrowDown') setRowSplitPct((p) => Math.min(74, p + 2));
+                }}
+                title="Drag to resize Top Media and Bottom Grid height (double-click to reset)"
+                className={`hidden lg:flex lg:col-span-3 items-center justify-center cursor-row-resize select-none touch-none transition-colors ${
+                  activeSplitter === 'row' ? 'bg-[#FAFAFA]' : 'bg-[#09090B] hover:bg-[#3F3F46]'
+                }`}
+              >
+                <div className="h-px w-10 bg-[#52525B]" />
+              </div>
+
+              <div className="lg:col-span-3 min-h-0">
                 <SubtitleEditorPane
                   doc={assDoc}
                   selectedLineId={selectedLineId}
                   currentTimeMs={currentTimeMs}
+                  toolbarLayout={extConfig.toolbarLayout}
                   onSelectLine={(line) => {
                     setSelectedLineId(line.id);
                     handleSeek(line.startMs);

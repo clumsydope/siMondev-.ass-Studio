@@ -6,6 +6,8 @@ import {
   Pause,
   SkipBack,
   SkipForward,
+  ChevronLeft,
+  ChevronRight,
   Upload,
   RotateCcw,
   Film,
@@ -28,11 +30,17 @@ interface VideoMonitorPaneProps {
   playbackRate: number;
   mediaUrl: string | null;
   mediaName: string;
+  hasLines?: boolean;
+  isPlayingLine?: boolean;
   onTogglePlay: () => void;
+  onPlayCurrentLine?: () => void;
+  onPrevLine?: () => void;
+  onNextLine?: () => void;
   onSeek: (ms: number) => void;
   onRateChange: (rate: number) => void;
   onUploadMedia: (file: File) => void;
   onResetDemoMedia: () => void;
+  onMediaError?: () => void;
   videoRef: React.RefObject<HTMLVideoElement | null>;
 }
 
@@ -45,11 +53,17 @@ export function VideoMonitorPane({
   playbackRate,
   mediaUrl,
   mediaName,
+  hasLines = lines.length > 0,
+  isPlayingLine = false,
   onTogglePlay,
+  onPlayCurrentLine,
+  onPrevLine,
+  onNextLine,
   onSeek,
   onRateChange,
   onUploadMedia,
   onResetDemoMedia,
+  onMediaError,
   videoRef,
 }: VideoMonitorPaneProps) {
   const demoCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -117,7 +131,7 @@ export function VideoMonitorPane({
   const frameStepMs = 1000 / 24;
 
   return (
-    <div className="flex flex-col bg-[#0D0D10] border border-[#27272A] min-h-0">
+    <div className="flex flex-col h-full bg-[#0D0D10] border border-[#27272A] min-h-0">
       <div className="flex items-center justify-between gap-4 px-3 py-2 border-b border-[#27272A] bg-[#121216]">
         <div className="flex items-center gap-2 min-w-0">
           <Film className="w-3.5 h-3.5 text-[#A1A1AA] shrink-0" />
@@ -131,7 +145,7 @@ export function VideoMonitorPane({
           <input
             ref={fileInputRef}
             type="file"
-            accept="video/*,audio/*"
+            accept="video/*,audio/*,.mkv,.avi,.ts,.flac,.opus"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -168,14 +182,15 @@ export function VideoMonitorPane({
             ref={videoRef}
             src={mediaUrl}
             playsInline
-            className="w-full h-full max-h-[280px] object-contain"
+            onError={() => onMediaError?.()}
+            className="w-full h-full max-h-full object-contain"
           />
         ) : (
           <canvas
             ref={demoCanvasRef}
             width={640}
             height={320}
-            className="w-full h-full max-h-[280px] object-contain"
+            className="w-full h-full max-h-full object-contain"
           />
         )}
 
@@ -303,6 +318,43 @@ export function VideoMonitorPane({
             className="p-1.5 text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-[#18181B] border border-[#27272A] transition-colors"
           >
             <SkipForward className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onPrevLine}
+            disabled={!hasLines}
+            title="Select previous subtitle line and seek to its start"
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-[#D4D4D8] border border-[#27272A] hover:bg-[#18181B] hover:text-[#FAFAFA] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            Prev line
+          </button>
+          <button
+            type="button"
+            onClick={onPlayCurrentLine}
+            disabled={!hasLines}
+            title="Play selected subtitle line and pause at its end"
+            className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
+              isPlayingLine
+                ? 'bg-[#FAFAFA] text-[#09090B] border-[#FAFAFA]'
+                : 'text-[#FAFAFA] border-[#27272A] bg-[#09090B] hover:bg-[#18181B]'
+            }`}
+          >
+            <Play className="w-3 h-3" />
+            Play current line
+          </button>
+          <button
+            type="button"
+            onClick={onNextLine}
+            disabled={!hasLines}
+            title="Select next subtitle line and seek to its start"
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-[#D4D4D8] border border-[#27272A] hover:bg-[#18181B] hover:text-[#FAFAFA] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+          >
+            Next line
+            <ChevronRight className="w-3.5 h-3.5" />
           </button>
         </div>
 

@@ -18,6 +18,7 @@ import {
   DEFAULT_PRESET_STYLES,
   assHexToRgba,
   createDefaultStyle,
+  normalizeAssStyle,
   parseAssStyleLine,
   resolveUniqueStyleName,
   serializeAssStyle,
@@ -39,6 +40,20 @@ type EditorAction =
   | { side: PaneSide; mode: 'edit'; originalIndex: number; style: AssStyle }
   | { side: PaneSide; mode: 'copy'; style: AssStyle };
 
+function sanitizeStyleEntry(item: unknown): AssStyle | null {
+  if (typeof item === 'string') {
+    const trimmed = item.trim();
+    if (!trimmed) return null;
+    return parseAssStyleLine(trimmed);
+  }
+  if (item && typeof item === 'object' && !Array.isArray(item)) {
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.name !== 'string' || !obj.name.trim()) return null;
+    return normalizeAssStyle(obj);
+  }
+  return null;
+}
+
 function loadInitialLibrary(): AssStyle[] {
   if (typeof window === 'undefined') return DEFAULT_PRESET_STYLES;
   try {
@@ -46,9 +61,10 @@ function loadInitialLibrary(): AssStyle[] {
     if (!raw) return DEFAULT_PRESET_STYLES;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed.map((item) =>
-        typeof item === 'string' ? parseAssStyleLine(item) : parseAssStyleLine(serializeAssStyle(item))
-      );
+      const valid = parsed
+        .map(sanitizeStyleEntry)
+        .filter((s): s is AssStyle => s !== null);
+      if (valid.length > 0) return valid;
     }
   } catch {
     // fallback to defaults
@@ -253,11 +269,13 @@ export function PresetStyleManagerModal({
         if (!Array.isArray(parsed)) throw new Error('Invalid JSON style array');
         const next = [...libraryStyles];
         let added = 0;
+        let skipped = 0;
         for (const item of parsed) {
-          const parsedStyle =
-            typeof item === 'string'
-              ? parseAssStyleLine(item)
-              : parseAssStyleLine(serializeAssStyle(item));
+          const parsedStyle = sanitizeStyleEntry(item);
+          if (!parsedStyle) {
+            skipped++;
+            continue;
+          }
           const uniqueName = resolveUniqueStyleName(
             parsedStyle.name,
             next.map((s) => s.name)
@@ -267,8 +285,16 @@ export function PresetStyleManagerModal({
           next.push(finalStyle);
           added++;
         }
+        if (added === 0) {
+          setNotice('No valid ASS style entries found in JSON file.');
+          return;
+        }
         setLibraryStyles(next);
-        setNotice(`Imported ${added} style(s) into library without overwriting.`);
+        setNotice(
+          skipped > 0
+            ? `Imported ${added} style(s) (${skipped} invalid skipped) without overwriting.`
+            : `Imported ${added} style(s) into library without overwriting.`
+        );
       } catch {
         setNotice('Could not parse JSON style library file.');
       }

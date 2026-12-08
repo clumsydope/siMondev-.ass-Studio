@@ -8,9 +8,9 @@ import {
   Trash2,
   Check,
   X,
-  Download,
+  Save,
   Copy,
-  Upload,
+  FolderOpen,
   Wand2,
   FileSliders,
   Palette,
@@ -25,6 +25,10 @@ import {
   serializeSubtitleDocument,
   stripAssTags,
 } from '@/lib/ass-parser';
+import {
+  DEFAULT_TOOLBAR_LAYOUT,
+  ToolbarFlexConfig,
+} from '@/lib/vscode-extension-generator';
 import {
   generateLuaAutomationScript,
   generatePythonKaraokeScript,
@@ -46,6 +50,7 @@ interface SubtitleEditorPaneProps {
   doc: AssDocument;
   selectedLineId: string | null;
   currentTimeMs: number;
+  toolbarLayout?: ToolbarFlexConfig;
   onSelectLine: (line: AssDialogueLine) => void;
   onUpdateLine: (id: string, updates: Partial<AssDialogueLine>) => void;
   onAddLine: () => void;
@@ -64,6 +69,7 @@ export function SubtitleEditorPane({
   doc,
   selectedLineId,
   currentTimeMs,
+  toolbarLayout,
   onSelectLine,
   onUpdateLine,
   onAddLine,
@@ -74,6 +80,14 @@ export function SubtitleEditorPane({
   onUpdateStyles,
   onApplyAiPatches,
 }: SubtitleEditorPaneProps) {
+  const tl: ToolbarFlexConfig = {
+    ...DEFAULT_TOOLBAR_LAYOUT,
+    ...(toolbarLayout ?? {}),
+  };
+  const compactIcons = tl.compactIconButtons !== false;
+  const safeGap = Math.max(0, Math.min(32, Math.round(Number(tl.gapPx) || 0)));
+  const safeMaxWidth = Math.max(160, Math.min(1200, Math.round(Number(tl.maxWidthPx) || 340)));
+  const safeHeight = Math.max(40, Math.min(360, Math.round(Number(tl.heightPx) || 120)));
   const [activeTab, setActiveTab] = useState<EditorTab>('grid');
   const [searchQuery, setSearchQuery] = useState('');
   const [checkedLineNums, setCheckedLineNums] = useState<number[]>([]);
@@ -232,81 +246,107 @@ export function SubtitleEditorPane({
   };
 
   return (
-    <div className="flex flex-col bg-[#0D0D10] border border-[#27272A] min-h-0">
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 border-b border-[#27272A] bg-[#121216]">
-        <div className="flex flex-wrap items-center gap-1 bg-[#09090B] p-0.5 border border-[#27272A]">
+    <div className="flex flex-col h-full bg-[#0D0D10] border border-[#27272A] min-h-0">
+      {/* Live-Configurable Bottom Pane Toolbar */}
+      <div className="px-2 py-1 border-b border-[#27272A] bg-[#121216] shrink-0">
+        <div
+          role="toolbar"
+          aria-label="Subtitle Editor Controls"
+          className="w-full mx-auto box-border overflow-y-auto"
+          style={{
+            display: tl.display,
+            flexWrap: tl.flexWrap,
+            justifyContent: tl.justifyContent,
+            alignItems: tl.alignItems,
+            alignContent: tl.alignContent,
+            gap: `${safeGap}px`,
+            maxWidth: `${safeMaxWidth}px`,
+            height: `${safeHeight}px`,
+          }}
+        >
           {(
             [
-              { id: 'grid', label: 'Parsed Line Grid' },
-              { id: 'ass', label: 'ASS Tags' },
-              { id: 'srt', label: 'SRT' },
-              { id: 'vtt', label: 'WebVTT' },
-              { id: 'lua', label: 'Lua' },
-              { id: 'python', label: 'Python' },
+              { id: 'grid', label: 'Grid', title: 'Parsed Line Grid' },
+              { id: 'ass', label: 'ASS', title: 'ASS Tags Source' },
+              { id: 'srt', label: 'SRT', title: 'SRT Source' },
+              { id: 'vtt', label: 'VTT', title: 'WebVTT Source' },
+              { id: 'lua', label: 'Lua', title: 'Aegisub Lua Macro' },
+              { id: 'python', label: 'Py', title: 'Python pysubs2 Script' },
             ] as const
           ).map((tab) => (
             <button
               key={tab.id}
               type="button"
+              title={tab.title}
               onClick={() => setActiveTab(tab.id)}
-              className={`px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-2 py-1 h-6 text-[11px] font-medium border transition-colors whitespace-nowrap shrink ${
                 activeTab === tab.id
-                  ? 'bg-[#FAFAFA] text-[#09090B]'
-                  : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
+                  ? 'bg-[#FAFAFA] text-[#09090B] border-[#FAFAFA]'
+                  : 'bg-[#18181B] text-[#A1A1AA] border-[#27272A] hover:text-[#FAFAFA]'
               }`}
             >
               {tab.label}
             </button>
           ))}
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {activeTab === 'grid' && (
-            <div className="relative flex items-center">
-              <Search className="w-3.5 h-3.5 text-[#71717A] absolute left-2.5 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter lines or tags..."
-                className="pl-8 pr-3 py-1 text-xs bg-[#09090B] border border-[#27272A] text-[#FAFAFA] placeholder:text-[#52525B] focus:outline-none focus:border-[#FAFAFA] w-44"
-              />
-            </div>
-          )}
+          <div className="relative flex items-center flex-[0_1_150px] min-w-[110px]">
+            <Search className="w-3 h-3 text-[#71717A] absolute left-2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter lines or tags..."
+              aria-label="Filter subtitle lines"
+              className="w-full h-[26px] pl-6 pr-2 text-[11px] bg-[#09090B] border border-[#27272A] text-[#FAFAFA] placeholder:text-[#52525B] focus:outline-none focus:border-[#FAFAFA]"
+            />
+          </div>
 
           <select
             value={doc.sourceFormat}
             onChange={(e) => onChangeFormat(e.target.value as SubtitleFormat)}
             aria-label="Active subtitle format"
-            className="bg-[#09090B] border border-[#27272A] px-2 py-1 font-mono text-xs text-[#FAFAFA]"
+            className="h-[26px] bg-[#09090B] border border-[#27272A] px-1.5 font-mono text-[11px] text-[#FAFAFA] shrink"
           >
-            <option value="ass">Format: .ASS</option>
-            <option value="srt">Format: .SRT</option>
-            <option value="vtt">Format: .VTT</option>
+            <option value="ass">.ASS</option>
+            <option value="srt">.SRT</option>
+            <option value="vtt">.VTT</option>
           </select>
 
           <button
             type="button"
             onClick={() => setShowScriptProps(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs text-[#FAFAFA] border border-[#27272A] bg-[#09090B] hover:bg-[#18181B] whitespace-nowrap shrink-0"
+            title="Script Properties"
+            aria-label="Script Properties"
+            className={`inline-flex items-center justify-center gap-1 h-[26px] text-[11px] text-[#FAFAFA] border border-[#27272A] bg-[#18181B] hover:bg-[#27272A] whitespace-nowrap shrink ${
+              compactIcons ? 'px-1.5 min-w-[28px]' : 'px-2'
+            }`}
           >
-            <FileSliders className="w-3 h-3" />
-            Script Properties
+            <FileSliders className="w-3.5 h-3.5 shrink-0" />
+            {!compactIcons && <span>Props</span>}
           </button>
 
           <button
             type="button"
             onClick={() => setShowStyleManager(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs text-[#FAFAFA] border border-[#27272A] bg-[#09090B] hover:bg-[#18181B] whitespace-nowrap shrink-0"
+            title="Preset Styles"
+            aria-label="Preset Styles"
+            className={`inline-flex items-center justify-center gap-1 h-[26px] text-[11px] text-[#FAFAFA] border border-[#27272A] bg-[#18181B] hover:bg-[#27272A] whitespace-nowrap shrink ${
+              compactIcons ? 'px-1.5 min-w-[28px]' : 'px-2'
+            }`}
           >
-            <Palette className="w-3 h-3" />
-            Preset Styles
+            <Palette className="w-3.5 h-3.5 shrink-0" />
+            {!compactIcons && <span>Styles</span>}
           </button>
 
-          <label className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs text-[#D4D4D8] border border-[#27272A] hover:bg-[#18181B] cursor-pointer whitespace-nowrap shrink-0">
-            <Upload className="w-3 h-3" />
-            Open .ass/.srt/.vtt
+          <label
+            title="Open .ass/.srt/.vtt"
+            aria-label="Open subtitle file"
+            className={`inline-flex items-center justify-center gap-1 h-[26px] text-[11px] text-[#D4D4D8] border border-[#27272A] bg-[#18181B] hover:bg-[#27272A] cursor-pointer whitespace-nowrap shrink ${
+              compactIcons ? 'px-1.5 min-w-[28px]' : 'px-2'
+            }`}
+          >
+            <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+            {!compactIcons && <span>Open</span>}
             <input
               type="file"
               accept=".ass,.ssa,.srt,.vtt,.txt"
@@ -322,41 +362,53 @@ export function SubtitleEditorPane({
           <button
             type="button"
             onClick={() => handleDownloadSubtitle(doc.sourceFormat)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs text-[#D4D4D8] border border-[#27272A] hover:bg-[#18181B] whitespace-nowrap shrink-0"
+            title={`Save .${doc.sourceFormat}`}
+            aria-label={`Save .${doc.sourceFormat}`}
+            className={`inline-flex items-center justify-center gap-1 h-[26px] text-[11px] text-[#D4D4D8] border border-[#27272A] bg-[#18181B] hover:bg-[#27272A] whitespace-nowrap shrink ${
+              compactIcons ? 'px-1.5 min-w-[28px]' : 'px-2'
+            }`}
           >
-            <Download className="w-3 h-3" />
-            Save .{doc.sourceFormat}
+            <Save className="w-3.5 h-3.5 shrink-0" />
+            {!compactIcons && <span>Save</span>}
           </button>
 
           <button
             type="button"
             onClick={onAddLine}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs text-[#D4D4D8] border border-[#27272A] hover:bg-[#18181B] whitespace-nowrap shrink-0"
+            title="Add Line"
+            aria-label="Add subtitle line"
+            className={`inline-flex items-center justify-center gap-1 h-[26px] text-[11px] text-[#D4D4D8] border border-[#27272A] bg-[#18181B] hover:bg-[#27272A] whitespace-nowrap shrink ${
+              compactIcons ? 'px-1.5 min-w-[28px]' : 'px-2'
+            }`}
           >
-            <Plus className="w-3 h-3" />
-            Add Line
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            {!compactIcons && <span>Add</span>}
           </button>
 
           <button
             type="button"
             onClick={() => setShowAiDrawer((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+            title="AI Karaoke & Batch Agent"
+            aria-label="AI Karaoke & Batch Agent"
+            className={`inline-flex items-center justify-center gap-1 h-[26px] text-[11px] font-medium transition-colors whitespace-nowrap shrink ${
+              compactIcons ? 'px-1.5 min-w-[28px]' : 'px-2'
+            } ${
               showAiDrawer
                 ? 'bg-[#FAFAFA] text-[#09090B]'
                 : 'border border-[#FAFAFA] text-[#FAFAFA] hover:bg-[#18181B]'
             }`}
           >
-            <Sparkles className="w-3 h-3" />
-            AI Karaoke & Batch Agent
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            {!compactIcons && <span>AI</span>}
           </button>
         </div>
       </div>
 
       {/* Main Content Split: Editor Left + AI Agent Drawer Right */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[340px]">
+      <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-[300px]">
         <div className={`${showAiDrawer ? 'lg:col-span-8' : 'lg:col-span-12'} flex flex-col min-h-0`}>
           {activeTab === 'grid' && (
-            <div className="overflow-auto max-h-[380px]">
+            <div className="overflow-auto flex-1 min-h-[260px] max-h-[520px]">
               <table className="w-full border-collapse text-left">
                 <thead>
                   <tr className="bg-[#121216] border-b border-[#27272A] text-xs font-medium text-[#A1A1AA]">

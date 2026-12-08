@@ -1,12 +1,16 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AudioWaveform, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   AssDialogueLine,
   formatMsToBroadcastTimecode,
   parseKaraokeTokens,
 } from '@/lib/ass-parser';
+
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 8;
+const BUTTON_ZOOM_STEPS = [1, 2, 4, 8];
 
 interface AudioWaveformPaneProps {
   peaks: number[];
@@ -18,6 +22,17 @@ interface AudioWaveformPaneProps {
   onSelectLine: (id: string) => void;
   onAdjustLineTiming: (id: string, startMs: number, endMs: number) => void;
 }
+
+type DragSession =
+  | { mode: 'none' }
+  | { mode: 'start' | 'end' | 'scrub' }
+  | {
+      mode: 'pan-or-click';
+      downX: number;
+      downMs: number;
+      downViewStartMs: number;
+      moved: boolean;
+    };
 
 export function AudioWaveformPane({
   peaks,
@@ -31,19 +46,129 @@ export function AudioWaveformPane({
 }: AudioWaveformPaneProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [zoom, setZoom] = useState<1 | 2 | 4>(1);
-  const [dragMode, setDragMode] = useState<'none' | 'scrub' | 'start' | 'end'>('none');
+  const dragSessionRef = useRef<DragSession>({ mode: 'none' });
+
+  const [zoom, setZoom] = useState<number>(1);
+  const [viewStartMs, setViewStartMs] = useState<number>(0);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const w = Math.round(entry.contentRect.width);
+      const h = Math.round(entry.contentRect.height);
+      setViewportSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
 
   const safeDuration = Math.max(1000, durationMs);
   const windowDuration = safeDuration / zoom;
-  const windowStartMs =
-    zoom === 1
-      ? 0
-      : Math.max(
-          0,
-          Math.min(safeDuration - windowDuration, currentTimeMs - windowDuration * 0.35)
-        );
+  const maxStartMs = Math.max(0, safeDuration - windowDuration);
+  const windowStartMs = zoom <= 1 ? 0 : Math.max(0, Math.min(maxStartMs, viewStartMs));
   const windowEndMs = windowStartMs + windowDuration;
+
+  const viewportRef = useRef({
+    zoom,
+    windowStartMs,
+    windowDuration,
+    safeDuration,
+    currentTimeMs,
+  });
+
+  useEffect(() => {
+    viewportRef.current = {
+      zoom,
+      windowStartMs,
+      windowDuration,
+      safeDuration,
+      currentTimeMs,
+    };
+  }, [zoom, windowStartMs, windowDuration, safeDuration, currentTimeMs]);
+
+  const applyZoomAnchored = useCallback((nextZoomRaw: number, anchorRatio: number) => {
+    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, nextZoomRaw));
+    const clampedRatio = Math.max(0, Math.min(1, anchorRatio));
+    const {
+      windowStartMs: prevStart,
+      windowDuration: prevDur,
+      safeDuration: dur,
+    } = viewportRef.current;
+
+    const anchorMs = prevStart + clampedRatio * prevDur;
+    const nextDur = dur / nextZoom;
+    const nextMaxStart = Math.max(0, dur - nextDur);
+    const nextStart =
+      nextZoom <= 1 ? 0 : Math.max(0, Math.min(nextMaxStart, anchorMs - clampedRatio * nextDur));
+
+    setZoom(nextZoom);
+    setViewStartMs(nextStart);
+  }, []);
+
+  const stepZoomButton = useCallback(
+    (direction: 'in' | 'out') => {
+      const { zoom: curZoom, windowStartMs: curStart, windowDuration: curDur, currentTimeMs: playhead } =
+        viewportRef.current;
+
+      const targetZoom =
+        direction === 'in'
+          ? BUTTON_ZOOM_STEPS.find((z) => z > curZoom + 0.05) ?? MAX_ZOOM
+          : [...BUTTON_ZOOM_STEPS].reverse().find((z) => z < curZoom - 0.05) ?? MIN_ZOOM;
+
+      const playheadInView = playhead >= curStart && playhead <= curStart + curDur;
+      const anchorRatio = playheadInView ? (playhead - curStart) / Math.max(1, curDur) : 0.5;
+      applyZoomAnchored(targetZoom, anchorRatio);
+    },
+    [applyZoomAnchored]
+  );
+
+  // Non-passive native wheel listener: Scroll zooms at cursor; Shift+scroll or trackpad deltaX pans
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const {
+        zoom: curZoom,
+        windowStartMs: curStart,
+        windowDuration: curDur,
+        safeDuration: dur,
+      } = viewportRef.current;
+
+      const isHorizontalPan =
+        e.shiftKey || (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0);
+
+      if (isHorizontalPan) {
+        if (curZoom <= 1) return;
+        const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        const panShiftMs = (delta / Math.max(200, container.clientWidth)) * curDur * 0.85;
+        const nextMax = Math.max(0, dur - curDur);
+        setViewStartMs(Math.max(0, Math.min(nextMax, curStart + panShiftMs)));
+        return;
+      }
+
+      if (e.deltaY === 0) return;
+      const rect = container.getBoundingClientRect();
+      const cursorRatio = Math.max(
+        0,
+        Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))
+      );
+      const factor = e.deltaY < 0 ? 1.25 : 1 / 1.25;
+      const nextZoom = Number((curZoom * factor).toFixed(3));
+      applyZoomAnchored(nextZoom < 1.04 ? 1 : nextZoom > 7.85 ? 8 : nextZoom, cursorRatio);
+    };
+
+    container.addEventListener('wheel', handleWheel, { passive: false });
+    return () => container.removeEventListener('wheel', handleWheel);
+  }, [applyZoomAnchored]);
 
   const selectedLine = lines.find((l) => l.id === selectedLineId) ?? null;
 
@@ -66,19 +191,24 @@ export function AudioWaveformPane({
 
     const msToX = (ms: number) => ((ms - windowStartMs) / windowDuration) * width;
 
-    // 1-second broadcast time rulers
+    // Broadcast time rulers (sub-second ticks at higher zoom levels)
+    const tickStepMs = zoom >= 6 ? 250 : zoom >= 3 ? 500 : 1000;
     ctx.strokeStyle = '#18181B';
     ctx.fillStyle = '#52525B';
     ctx.font = '10px monospace';
-    const firstSec = Math.ceil(windowStartMs / 1000);
-    const lastSec = Math.floor(windowEndMs / 1000);
-    for (let s = firstSec; s <= lastSec; s++) {
-      const x = msToX(s * 1000);
+    const firstTick = Math.ceil(windowStartMs / tickStepMs) * tickStepMs;
+    for (let t = firstTick; t <= windowEndMs; t += tickStepMs) {
+      const x = msToX(t);
+      const isWholeSec = t % 1000 === 0;
+      ctx.strokeStyle = isWholeSec ? '#1F1F24' : '#141418';
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, height);
       ctx.stroke();
-      ctx.fillText(`${s}s`, x + 4, 12);
+      if (isWholeSec || zoom >= 4) {
+        const label = isWholeSec ? `${t / 1000}s` : `${(t / 1000).toFixed(1)}s`;
+        ctx.fillText(label, x + 4, 12);
+      }
     }
 
     // Center axis
@@ -138,10 +268,11 @@ export function AudioWaveformPane({
       const barStep = width / visibleCount;
 
       for (let i = 0; i < visibleCount; i++) {
-        const amp = peaks[startIdx + i] ?? 0;
+        const idx = startIdx + i;
+        const amp = peaks[idx] ?? 0;
         const barH = Math.max(2, amp * (height * 0.72));
-        const x = i * barStep;
-        const barTime = windowStartMs + (i / visibleCount) * windowDuration;
+        const barTime = (idx / peaks.length) * safeDuration;
+        const x = msToX(barTime);
         const isPast = barTime <= currentTimeMs;
         ctx.fillStyle = isPast ? '#FAFAFA' : '#52525B';
         ctx.fillRect(x, midY - barH / 2, Math.max(1, barStep - 0.8), barH);
@@ -161,7 +292,30 @@ export function AudioWaveformPane({
       ctx.fillStyle = '#FAFAFA';
       ctx.fillRect(playX - 4, 0, 8, 6);
     }
-  }, [peaks, lines, selectedLineId, currentTimeMs, safeDuration, windowStartMs, windowEndMs, windowDuration]);
+
+    // Viewport pan scrollbar indicator when zoomed > 1x
+    if (zoom > 1) {
+      const thumbRatio = windowDuration / safeDuration;
+      const thumbX = (windowStartMs / safeDuration) * width;
+      const thumbW = Math.max(20, thumbRatio * width);
+      ctx.fillStyle = '#18181B';
+      ctx.fillRect(0, height - 4, width, 4);
+      ctx.fillStyle = '#A1A1AA';
+      ctx.fillRect(thumbX, height - 4, thumbW, 4);
+    }
+  }, [
+    peaks,
+    lines,
+    selectedLineId,
+    currentTimeMs,
+    safeDuration,
+    windowStartMs,
+    windowEndMs,
+    windowDuration,
+    zoom,
+    viewportSize.width,
+    viewportSize.height,
+  ]);
 
   const xToMs = (clientX: number): number => {
     const canvas = canvasRef.current;
@@ -172,45 +326,103 @@ export function AudioWaveformPane({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (canvas) {
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore pointer capture failure
+      }
+    }
+
     const ms = xToMs(e.clientX);
     const hitToleranceMs = windowDuration * 0.015;
 
-    if (selectedLine) {
+    if (selectedLine && !e.shiftKey && e.button === 0) {
       if (Math.abs(ms - selectedLine.startMs) <= hitToleranceMs) {
-        setDragMode('start');
+        dragSessionRef.current = { mode: 'start' };
         return;
       }
       if (Math.abs(ms - selectedLine.endMs) <= hitToleranceMs) {
-        setDragMode('end');
+        dragSessionRef.current = { mode: 'end' };
         return;
       }
+    }
+
+    if (zoom > 1 || e.shiftKey || e.button === 1) {
+      dragSessionRef.current = {
+        mode: 'pan-or-click',
+        downX: e.clientX,
+        downMs: ms,
+        downViewStartMs: windowStartMs,
+        moved: false,
+      };
+      return;
     }
 
     const clickedLine = lines.find((l) => ms >= l.startMs && ms <= l.endMs);
     if (clickedLine) {
       onSelectLine(clickedLine.id);
     }
-    setDragMode('scrub');
+    dragSessionRef.current = { mode: 'scrub' };
     onSeek(ms);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (dragMode === 'none') return;
-    const ms = xToMs(e.clientX);
+    const session = dragSessionRef.current;
+    if (session.mode === 'none') return;
 
-    if (dragMode === 'scrub') {
+    if (session.mode === 'pan-or-click') {
+      const dx = e.clientX - session.downX;
+      if (!session.moved && Math.abs(dx) <= 4) return;
+      session.moved = true;
+      const canvas = canvasRef.current;
+      const width = Math.max(1, canvas?.clientWidth || 1);
+      const deltaMs = -(dx / width) * windowDuration;
+      setViewStartMs(Math.max(0, Math.min(maxStartMs, session.downViewStartMs + deltaMs)));
+      return;
+    }
+
+    const ms = xToMs(e.clientX);
+    if (session.mode === 'scrub') {
       onSeek(ms);
-    } else if (dragMode === 'start' && selectedLine) {
+    } else if (session.mode === 'start' && selectedLine) {
       const clampedStart = Math.max(0, Math.min(selectedLine.endMs - 100, ms));
       onAdjustLineTiming(selectedLine.id, clampedStart, selectedLine.endMs);
-    } else if (dragMode === 'end' && selectedLine) {
+    } else if (session.mode === 'end' && selectedLine) {
       const clampedEnd = Math.min(safeDuration, Math.max(selectedLine.startMs + 100, ms));
       onAdjustLineTiming(selectedLine.id, selectedLine.startMs, clampedEnd);
     }
   };
 
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const session = dragSessionRef.current;
+    dragSessionRef.current = { mode: 'none' };
+
+    const canvas = canvasRef.current;
+    if (canvas && canvas.hasPointerCapture(e.pointerId)) {
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore release failure
+      }
+    }
+
+    if (session.mode === 'pan-or-click' && !session.moved) {
+      const clickedLine = lines.find(
+        (l) => session.downMs >= l.startMs && session.downMs <= l.endMs
+      );
+      if (clickedLine) {
+        onSelectLine(clickedLine.id);
+      }
+      onSeek(session.downMs);
+    }
+  };
+
+  const formattedZoom = Number.isInteger(zoom) ? `${zoom}x` : `${zoom.toFixed(1)}x`;
+
   return (
-    <div className="flex flex-col bg-[#0D0D10] border border-[#27272A] min-h-0">
+    <div className="flex flex-col h-full bg-[#0D0D10] border border-[#27272A] min-h-0">
       <div className="flex items-center justify-between gap-4 px-3 py-2 border-b border-[#27272A] bg-[#121216]">
         <div className="flex items-center gap-2 min-w-0">
           <AudioWaveform className="w-3.5 h-3.5 text-[#A1A1AA] shrink-0" />
@@ -218,29 +430,31 @@ export function AudioWaveformPane({
             Audio Waveform & Timing
           </span>
           <span className="text-xs text-[#71717A] whitespace-nowrap truncate">
-            · Drag line edges or click to seek
+            · Scroll to zoom · {zoom > 1 ? 'Drag to pan · ' : ''}Drag edges to time
           </span>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setZoom((z) => (z === 4 ? 2 : 1))}
-            disabled={zoom === 1}
+            onClick={() => stepZoomButton('out')}
+            disabled={zoom <= MIN_ZOOM}
             aria-label="Zoom out waveform"
-            className="p-1 text-[#A1A1AA] hover:text-[#FAFAFA] disabled:opacity-40 border border-[#27272A]"
+            title="Zoom out"
+            className="p-1 text-[#A1A1AA] hover:text-[#FAFAFA] disabled:opacity-40 border border-[#27272A] whitespace-nowrap shrink-0"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <span className="font-mono text-xs text-[#D4D4D8] tabular-nums w-7 text-center">
-            {zoom}x
+          <span className="font-mono text-xs text-[#D4D4D8] tabular-nums w-9 text-center whitespace-nowrap shrink-0">
+            {formattedZoom}
           </span>
           <button
             type="button"
-            onClick={() => setZoom((z) => (z === 1 ? 2 : 4))}
-            disabled={zoom === 4}
+            onClick={() => stepZoomButton('in')}
+            disabled={zoom >= MAX_ZOOM}
             aria-label="Zoom in waveform"
-            className="p-1 text-[#A1A1AA] hover:text-[#FAFAFA] disabled:opacity-40 border border-[#27272A]"
+            title="Zoom in (up to 8x)"
+            className="p-1 text-[#A1A1AA] hover:text-[#FAFAFA] disabled:opacity-40 border border-[#27272A] whitespace-nowrap shrink-0"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
@@ -252,9 +466,9 @@ export function AudioWaveformPane({
           ref={canvasRef}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
-          onPointerUp={() => setDragMode('none')}
-          onPointerLeave={() => setDragMode('none')}
-          className="w-full h-full block cursor-crosshair touch-none"
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          className={`w-full h-full block touch-none ${zoom > 1 ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'}`}
         />
       </div>
 

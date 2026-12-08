@@ -1,12 +1,13 @@
+@import url("https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&family=Public+Sans:wght@400;500;600&display=swap");
 @import "tailwindcss";
 @import "tw-animate-css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: var(--font-display), system-ui, sans-serif;
-  --font-sans: var(--font-sans), system-ui, sans-serif;
-  --font-mono: var(--font-mono), ui-monospace, monospace;
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "Public Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
 @layer base {
@@ -40,4 +41,11 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: #3F3F46;
+}
+
+@media (min-width: 1024px) {
+  .testbench-split-grid {
+    grid-template-columns: minmax(240px, var(--wb-col-pct, 50%)) 6px minmax(240px, 1fr);
+    grid-template-rows: minmax(260px, var(--wb-row-pct, 48%)) 6px minmax(360px, 1fr);
+  }
 }

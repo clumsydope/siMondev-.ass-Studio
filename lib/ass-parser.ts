@@ -113,14 +113,76 @@ export function resolveUniqueStyleName(desiredName: string, existingNames: strin
   return `${strippedBase} (${counter})`;
 }
 
+function sanitizeAssField(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const cleaned = value.replace(/[,\r\n]+/g, ' ').trim();
+  return cleaned || fallback;
+}
+
+function sanitizeFiniteNumber(
+  value: unknown,
+  fallback: number,
+  min = -10000,
+  max = 10000
+): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function sanitizeAssColor(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim().toUpperCase();
+  if (/^&H[0-9A-F]{6,8}&?$/.test(trimmed)) {
+    const hex = trimmed.replace(/^&H/, '').replace(/&$/, '').padStart(8, '0').slice(-8);
+    return `&H${hex}`;
+  }
+  return fallback;
+}
+
+export function normalizeAssStyle(input: Partial<AssStyle> & Record<string, unknown>): AssStyle {
+  const alignmentRaw = Math.round(sanitizeFiniteNumber(input.alignment, 2, 1, 9));
+  const borderRaw = Math.round(sanitizeFiniteNumber(input.borderStyle, 1, 1, 3)) === 3 ? 3 : 1;
+  const style: AssStyle = {
+    name: sanitizeAssField(input.name, 'Default'),
+    fontname: sanitizeAssField(input.fontname, 'Plus Jakarta Sans'),
+    fontsize: sanitizeFiniteNumber(input.fontsize, 48, 6, 300),
+    primaryColour: sanitizeAssColor(input.primaryColour, '&H00FAFAFA'),
+    secondaryColour: sanitizeAssColor(input.secondaryColour, '&H0052525B'),
+    outlineColour: sanitizeAssColor(input.outlineColour, '&H0009090B'),
+    backColour: sanitizeAssColor(input.backColour, '&H8009090B'),
+    bold: Boolean(input.bold),
+    italic: Boolean(input.italic),
+    underline: Boolean(input.underline),
+    strikeOut: Boolean(input.strikeOut),
+    scaleX: sanitizeFiniteNumber(input.scaleX, 100, 1, 1000),
+    scaleY: sanitizeFiniteNumber(input.scaleY, 100, 1, 1000),
+    spacing: sanitizeFiniteNumber(input.spacing, 0, -50, 200),
+    angle: sanitizeFiniteNumber(input.angle, 0, -360, 360),
+    borderStyle: borderRaw,
+    outline: sanitizeFiniteNumber(input.outline, 2, 0, 50),
+    shadow: sanitizeFiniteNumber(input.shadow, 0, 0, 50),
+    alignment: alignmentRaw >= 1 && alignmentRaw <= 9 ? alignmentRaw : 2,
+    marginL: Math.round(sanitizeFiniteNumber(input.marginL, 20, 0, 2000)),
+    marginR: Math.round(sanitizeFiniteNumber(input.marginR, 20, 0, 2000)),
+    marginV: Math.round(sanitizeFiniteNumber(input.marginV, 24, 0, 2000)),
+    encoding: Math.round(sanitizeFiniteNumber(input.encoding, 1, 0, 255)),
+    rawLine: '',
+  };
+  style.rawLine = serializeAssStyle(style);
+  return style;
+}
+
 export function serializeAssStyle(style: AssStyle): string {
+  const safeName = sanitizeAssField(style.name, 'Default');
+  const safeFont = sanitizeAssField(style.fontname, 'Plus Jakarta Sans');
   return (
-    `Style: ${style.name},${style.fontname},${style.fontsize},` +
-    `${style.primaryColour},${style.secondaryColour},${style.outlineColour},${style.backColour},` +
+    `Style: ${safeName},${safeFont},${sanitizeFiniteNumber(style.fontsize, 48, 6, 300)},` +
+    `${sanitizeAssColor(style.primaryColour, '&H00FAFAFA')},${sanitizeAssColor(style.secondaryColour, '&H0052525B')},${sanitizeAssColor(style.outlineColour, '&H0009090B')},${sanitizeAssColor(style.backColour, '&H8009090B')},` +
     `${style.bold ? -1 : 0},${style.italic ? -1 : 0},${style.underline ? -1 : 0},${style.strikeOut ? -1 : 0},` +
-    `${style.scaleX},${style.scaleY},${style.spacing},${style.angle},` +
-    `${style.borderStyle},${style.outline},${style.shadow},${style.alignment},` +
-    `${style.marginL},${style.marginR},${style.marginV},${style.encoding}`
+    `${sanitizeFiniteNumber(style.scaleX, 100, 1, 1000)},${sanitizeFiniteNumber(style.scaleY, 100, 1, 1000)},${sanitizeFiniteNumber(style.spacing, 0, -50, 200)},${sanitizeFiniteNumber(style.angle, 0, -360, 360)},` +
+    `${style.borderStyle === 3 ? 3 : 1},${sanitizeFiniteNumber(style.outline, 2, 0, 50)},${sanitizeFiniteNumber(style.shadow, 0, 0, 50)},${Math.round(sanitizeFiniteNumber(style.alignment, 2, 1, 9))},` +
+    `${Math.round(sanitizeFiniteNumber(style.marginL, 20, 0, 2000))},${Math.round(sanitizeFiniteNumber(style.marginR, 20, 0, 2000))},${Math.round(sanitizeFiniteNumber(style.marginV, 24, 0, 2000))},${Math.round(sanitizeFiniteNumber(style.encoding, 1, 0, 255))}`
   );
 }
 
@@ -158,34 +220,32 @@ export function createDefaultStyle(name = 'New style'): AssStyle {
 export function parseAssStyleLine(rawLine: string): AssStyle {
   const body = rawLine.trim().replace(/^Style:\s*/i, '');
   const parts = body.split(',').map((s) => s.trim());
-  const style: AssStyle = {
+  const parseFlag = (v: string | undefined) => v === '-1' || v === '1';
+  return normalizeAssStyle({
     name: parts[0] || 'Default',
     fontname: parts[1] || 'Plus Jakarta Sans',
-    fontsize: Number(parts[2]) || 48,
+    fontsize: parts[2] !== undefined && parts[2] !== '' ? Number(parts[2]) : 48,
     primaryColour: parts[3] || '&H00FAFAFA',
     secondaryColour: parts[4] || '&H0052525B',
     outlineColour: parts[5] || '&H0009090B',
     backColour: parts[6] || '&H8009090B',
-    bold: parts[7] === '-1' || parts[7] === '1',
-    italic: parts[8] === '-1' || parts[8] === '1',
-    underline: parts[9] === '-1' || parts[9] === '1',
-    strikeOut: parts[10] === '-1' || parts[10] === '1',
+    bold: parseFlag(parts[7]),
+    italic: parseFlag(parts[8]),
+    underline: parseFlag(parts[9]),
+    strikeOut: parseFlag(parts[10]),
     scaleX: parts[11] !== undefined && parts[11] !== '' ? Number(parts[11]) : 100,
     scaleY: parts[12] !== undefined && parts[12] !== '' ? Number(parts[12]) : 100,
-    spacing: Number(parts[13]) || 0,
-    angle: Number(parts[14]) || 0,
-    borderStyle: Number(parts[15]) || 1,
+    spacing: parts[13] !== undefined && parts[13] !== '' ? Number(parts[13]) : 0,
+    angle: parts[14] !== undefined && parts[14] !== '' ? Number(parts[14]) : 0,
+    borderStyle: parts[15] !== undefined && parts[15] !== '' ? Number(parts[15]) : 1,
     outline: parts[16] !== undefined && parts[16] !== '' ? Number(parts[16]) : 2,
     shadow: parts[17] !== undefined && parts[17] !== '' ? Number(parts[17]) : 0,
-    alignment: Number(parts[18]) || 2,
-    marginL: Number(parts[19]) || 20,
-    marginR: Number(parts[20]) || 20,
-    marginV: Number(parts[21]) || 24,
+    alignment: parts[18] !== undefined && parts[18] !== '' ? Number(parts[18]) : 2,
+    marginL: parts[19] !== undefined && parts[19] !== '' ? Number(parts[19]) : 20,
+    marginR: parts[20] !== undefined && parts[20] !== '' ? Number(parts[20]) : 20,
+    marginV: parts[21] !== undefined && parts[21] !== '' ? Number(parts[21]) : 24,
     encoding: parts[22] !== undefined && parts[22] !== '' ? Number(parts[22]) : 1,
-    rawLine,
-  };
-  style.rawLine = serializeAssStyle(style);
-  return style;
+  });
 }
 
 export const DEFAULT_PRESET_STYLES: AssStyle[] = [
@@ -200,7 +260,7 @@ export const DEFAULT_PRESET_STYLES: AssStyle[] = [
   ),
 ];
 
-export function parseAssTimeToMs(timeStr: string): number {
+export function parseAssTimeToMs(timeStr: string, format: SubtitleFormat = 'ass'): number {
   const cleaned = timeStr.trim();
   const assMatch = /^(\d+):(\d{1,2}):(\d{1,2})[.:,](\d{1,3})$/.exec(cleaned);
   if (assMatch) {
@@ -208,14 +268,25 @@ export function parseAssTimeToMs(timeStr: string): number {
     const minutes = Number(assMatch[2]);
     const seconds = Number(assMatch[3]);
     const fracRaw = assMatch[4];
-    const ms = fracRaw.length === 3 ? Number(fracRaw) : Number(fracRaw.padEnd(2, '0')) * 10;
+    const ms =
+      format === 'ass'
+        ? fracRaw.length === 3
+          ? Number(fracRaw)
+          : Number(fracRaw) * 10
+        : Number(fracRaw.padEnd(3, '0').slice(0, 3));
     return hours * 3600000 + minutes * 60000 + seconds * 1000 + ms;
   }
   const shortVttMatch = /^(\d{1,2}):(\d{1,2})[.,](\d{1,3})$/.exec(cleaned);
   if (shortVttMatch) {
     const minutes = Number(shortVttMatch[1]);
     const seconds = Number(shortVttMatch[2]);
-    const ms = Number(shortVttMatch[3].padEnd(3, '0'));
+    const fracRaw = shortVttMatch[3];
+    const ms =
+      format === 'ass'
+        ? fracRaw.length === 3
+          ? Number(fracRaw)
+          : Number(fracRaw) * 10
+        : Number(fracRaw.padEnd(3, '0').slice(0, 3));
     return minutes * 60000 + seconds * 1000 + ms;
   }
   return 0;
@@ -362,8 +433,8 @@ export function parseSrtDocument(raw: string): AssDocument {
     const timingLine = lines[arrowIdx];
     const [rawStart, rawEndPart] = timingLine.split('-->').map((s) => s.trim());
     const rawEnd = (rawEndPart || '').split(/\s+/)[0] || '00:00:02,000';
-    const startMs = parseAssTimeToMs(rawStart);
-    const endMs = parseAssTimeToMs(rawEnd);
+    const startMs = parseAssTimeToMs(rawStart, 'srt');
+    const endMs = parseAssTimeToMs(rawEnd, 'srt');
     const textLines = lines.slice(arrowIdx + 1).join('\\N');
 
     events.push({
@@ -415,8 +486,8 @@ export function parseVttDocument(raw: string): AssDocument {
     const endTokens = (rawEndAndSettings || '').split(/\s+/);
     const rawEnd = endTokens[0] || '00:00:02.000';
     const cueSettings = endTokens.slice(1).join(' ');
-    const startMs = parseAssTimeToMs(rawStart);
-    const endMs = parseAssTimeToMs(rawEnd);
+    const startMs = parseAssTimeToMs(rawStart, 'vtt');
+    const endMs = parseAssTimeToMs(rawEnd, 'vtt');
     const textLines = lines.slice(arrowIdx + 1).join('\\N');
 
     events.push({
@@ -517,8 +588,8 @@ export function parseAssDocument(raw: string): AssDocument {
         layer: Number(parts[0]) || 0,
         start,
         end,
-        startMs: parseAssTimeToMs(start),
-        endMs: parseAssTimeToMs(end),
+        startMs: parseAssTimeToMs(start, 'ass'),
+        endMs: parseAssTimeToMs(end, 'ass'),
         style: parts[3] || 'Default',
         actor: parts[4] || '',
         marginL: Number(parts[5]) || 0,

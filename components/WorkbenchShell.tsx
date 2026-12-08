@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import JSZip from 'jszip';
-import { Download } from 'lucide-react';
+import { Download, Sun, Moon, Rows2, TerminalSquare, X, Trash2 } from 'lucide-react';
 import {
   AssDialogueLine,
   AssDocument,
@@ -12,12 +12,14 @@ import {
   formatMsToAssTime,
   parseAssDocument,
   parseSubtitleDocument,
+  serializeAssDocument,
 } from '@/lib/ass-parser';
 import {
   DEFAULT_EXTENSION_CONFIG,
   ExtensionBlueprintConfig,
   generateExtensionFiles,
 } from '@/lib/vscode-extension-generator';
+import { applyWorkbenchTheme, useWorkbenchTheme } from '@/lib/theme-store';
 import { VideoMonitorPane } from './VideoMonitorPane';
 import { AudioWaveformPane } from './AudioWaveformPane';
 import { AiPatchItem, SubtitleEditorPane } from './SubtitleEditorPane';
@@ -39,7 +41,8 @@ function generateDemoWaveformPeaks(doc: AssDocument, count = 480): number[] {
 }
 
 export function WorkbenchShell() {
-  const [workspaceMode, setWorkspaceMode] = useState<'both' | 'scripter' | 'testbench'>('both');
+  const theme = useWorkbenchTheme();
+  const [workspaceMode, setWorkspaceMode] = useState<'both' | 'scripter' | 'split' | 'testbench'>('both');
   const [assDoc, setAssDoc] = useState<AssDocument>(() => parseAssDocument(DEMO_ASS_SCRIPT));
   const [selectedLineId, setSelectedLineId] = useState<string | null>('line-1');
 
@@ -54,22 +57,48 @@ export function WorkbenchShell() {
   const [extConfig, setExtConfig] = useState<ExtensionBlueprintConfig>(DEFAULT_EXTENSION_CONFIG);
   const [colSplitPct, setColSplitPct] = useState<number>(50);
   const [rowSplitPct, setRowSplitPct] = useState<number>(48);
-  const [activeSplitter, setActiveSplitter] = useState<'col' | 'row' | null>(null);
+  const [splitViewPct, setSplitViewPct] = useState<number>(46);
+  const [activeSplitter, setActiveSplitter] = useState<'col' | 'row' | 'split' | null>(null);
   const [isPlayingLine, setIsPlayingLine] = useState<boolean>(false);
+  const [videoFps, setVideoFps] = useState<number>(24);
+  const [ffmpegLogs, setFfmpegLogs] = useState<
+    Array<{
+      timestamp: string;
+      stage: string;
+      command?: string;
+      detail: string;
+      level: 'info' | 'warn' | 'error';
+    }>
+  >([]);
+  const [showFfmpegLogs, setShowFfmpegLogs] = useState<boolean>(false);
+  const [mediaError, setMediaError] = useState<{
+    title: string;
+    detail: string;
+    canFallback: boolean;
+  } | null>(null);
+  const [isTranscoding, setIsTranscoding] = useState<boolean>(false);
 
   const testbenchGridRef = useRef<HTMLDivElement | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const lastFrameTsRef = useRef<number | null>(null);
   const lastSynthBeatRef = useRef<number>(-1);
   const lastUploadedFileRef = useRef<File | null>(null);
-  const webmFallbackTriedRef = useRef<boolean>(false);
+  const lastPreparedMetaRef = useRef<{
+    hash?: string;
+    videoCodec?: string;
+    pixFmt?: string;
+    audioCodec?: string;
+  } | null>(null);
   const playLineStopMsRef = useRef<number | null>(null);
 
   const peaks = useMemo(
     () => uploadedPeaks ?? generateDemoWaveformPeaks(assDoc),
     [uploadedPeaks, assDoc]
   );
+
+  const serializedAssText = useMemo(() => serializeAssDocument(assDoc), [assDoc]);
 
   // Play soft harmonic pulse via Web Audio API when playing built-in demo clip
   const triggerDemoPulse = useCallback((ms: number) => {
@@ -234,20 +263,23 @@ export function WorkbenchShell() {
   }, [assDoc.events, selectedLineId, currentTimeMs, durationMs, seekPlayheadInternal]);
 
   const startSplitterDrag = useCallback(
-    (axis: 'col' | 'row', e: React.PointerEvent<HTMLDivElement>) => {
+    (axis: 'col' | 'row' | 'split', e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
-      const grid = testbenchGridRef.current;
-      if (!grid) return;
-      const rect = grid.getBoundingClientRect();
+      const targetEl = axis === 'split' ? splitContainerRef.current : testbenchGridRef.current;
+      if (!targetEl) return;
+      const rect = targetEl.getBoundingClientRect();
       setActiveSplitter(axis);
 
       const onMove = (ev: PointerEvent) => {
         if (axis === 'col') {
           const pct = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100;
           setColSplitPct(Number(Math.max(25, Math.min(75, pct)).toFixed(1)));
-        } else {
+        } else if (axis === 'row') {
           const pct = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100;
           setRowSplitPct(Number(Math.max(28, Math.min(74, pct)).toFixed(1)));
+        } else {
+          const pct = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+          setSplitViewPct(Number(Math.max(25, Math.min(75, pct)).toFixed(1)));
         }
       };
 
@@ -263,44 +295,314 @@ export function WorkbenchShell() {
     []
   );
 
-  const prepareViaServerFfmpeg = async (file: File, format: 'mp4' | 'webm') => {
-    setMediaName(`Preparing ${file.name} via FFmpeg (${format.toUpperCase()})...`);
+  const appendFfmpegLogs = useCallback(
+    (
+      entries: Array<{
+        timestamp?: string;
+        stage: string;
+        command?: string;
+        detail: string;
+        level?: 'info' | 'warn' | 'error';
+      }>
+    ) => {
+      if (!entries.length) return;
+      const normalized = entries.map((e) => ({
+        timestamp: e.timestamp || new Date().toISOString(),
+        stage: e.stage,
+        ...(e.command ? { command: e.command } : {}),
+        detail: e.detail,
+        level: (e.level ?? 'info') as 'info' | 'warn' | 'error',
+      }));
+      for (const item of normalized) {
+        const msg = `[FFmpeg][${item.stage}] ${item.command ? `${item.command} -> ` : ''}${item.detail}`;
+        if (item.level === 'error') {
+          console.error(msg);
+        } else if (item.level === 'warn') {
+          console.warn(msg);
+        } else {
+          console.log(msg);
+        }
+      }
+      setFfmpegLogs((prev) => [...prev, ...normalized].slice(-120));
+    },
+    []
+  );
+
+  const parseApiJsonSafe = async <T extends Record<string, unknown>>(res: Response): Promise<T> => {
+    const contentType = res.headers.get('content-type') || '';
+    const rawText = await res.text();
+    if (!contentType.includes('application/json')) {
+      const trimmed = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      throw new Error(
+        `HTTP ${res.status} (${contentType || 'non-JSON'}): ${trimmed.slice(0, 180) || 'Empty response body'}`
+      );
+    }
     try {
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('format', format);
-      const res = await fetch('/api/media/prepare', { method: 'POST', body: formData });
-      const data = (await res.json()) as {
-        mediaUrl?: string;
-        durationSec?: number;
-        waveformPeaks?: number[];
-        videoCodec?: string;
-        audioCodec?: string;
-        container?: string;
-        error?: string;
-      };
+      return JSON.parse(rawText) as T;
+    } catch {
+      throw new Error(`HTTP ${res.status} invalid JSON response: ${rawText.slice(0, 140)}`);
+    }
+  };
+
+  type MediaPrepResponse = {
+    mediaUrl?: string;
+    hash?: string;
+    mode?: string;
+    durationSec?: number;
+    fps?: number;
+    waveformPeaks?: number[];
+    videoCodec?: string;
+    pixFmt?: string;
+    audioCodec?: string;
+    container?: string;
+    canFallback?: boolean;
+    needsReupload?: boolean;
+    error?: string;
+    logs?: Array<{
+      timestamp: string;
+      stage: string;
+      command?: string;
+      detail: string;
+      level: 'info' | 'warn' | 'error';
+    }>;
+  };
+
+  const applyMediaPrepSuccess = (
+    fileName: string,
+    format: 'mp4' | 'webm',
+    mode: 'copy' | 'transcode',
+    data: MediaPrepResponse
+  ) => {
+    setMediaError(null);
+    lastPreparedMetaRef.current = {
+      hash: data.hash,
+      videoCodec: data.videoCodec,
+      pixFmt: data.pixFmt,
+      audioCodec: data.audioCodec,
+    };
+    setMediaUrl(data.mediaUrl || null);
+    setDurationMs(Math.max(1000, Math.round((data.durationSec || 16) * 1000)));
+    if (typeof data.fps === 'number' && Number.isFinite(data.fps) && data.fps > 0) {
+      setVideoFps(data.fps);
+    }
+    setUploadedPeaks(Array.isArray(data.waveformPeaks) ? data.waveformPeaks : null);
+    setMediaName(
+      `${fileName} · ${data.videoCodec ?? 'video'} (${mode})→${data.container ?? format} · ${data.audioCodec ?? 'audio'}`
+    );
+    appendFfmpegLogs([
+      {
+        stage: 'client-ready',
+        detail: `Loaded ${mode} stream ${data.mediaUrl} (${data.videoCodec ?? '?'}/${data.pixFmt ?? '?'} + ${data.audioCodec ?? '?'}, ${data.fps ?? 24} fps, ${data.durationSec?.toFixed(2) ?? '?'}s)`,
+        level: 'info',
+      },
+    ]);
+  };
+
+  const prepareViaServerFfmpeg = async (
+    file: File,
+    format: 'mp4' | 'webm',
+    mode: 'copy' | 'transcode' = 'copy'
+  ) => {
+    const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
+    appendFfmpegLogs([
+      {
+        stage: 'client-start',
+        detail: `Preparing "${file.name}" (${sizeMb} MB, target=${format}, mode=${mode})`,
+        level: 'info',
+      },
+    ]);
+    setMediaError(null);
+    setMediaName(
+      mode === 'copy'
+        ? `Remuxing ${file.name} via stream copy...`
+        : `Transcoding ${file.name} via FFmpeg (${format.toUpperCase()})...`
+    );
+
+    try {
+      const CHUNK_THRESHOLD_BYTES = 4 * 1024 * 1024;
+      const CHUNK_SIZE_BYTES = 6 * 1024 * 1024;
+      let res: Response;
+      let data: MediaPrepResponse;
+
+      if (file.size > CHUNK_THRESHOLD_BYTES) {
+        const uploadId = `u-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        const totalChunks = Math.ceil(file.size / CHUNK_SIZE_BYTES);
+        appendFfmpegLogs([
+          {
+            stage: 'client-chunk',
+            detail: `Using chunked upload (${totalChunks} chunks @ 6 MB, session=${uploadId})`,
+            level: 'info',
+          },
+        ]);
+
+        for (let i = 0; i < totalChunks; i++) {
+          const start = i * CHUNK_SIZE_BYTES;
+          const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
+          const slice = file.slice(start, end);
+          const pct = Math.round(((i + 1) / totalChunks) * 100);
+          setMediaName(`Uploading ${file.name} (${pct}% · chunk ${i + 1}/${totalChunks})...`);
+
+          const chunkRes = await fetch(
+            `/api/media/prepare?action=chunk&uploadId=${encodeURIComponent(uploadId)}&index=${i}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/octet-stream' },
+              body: slice,
+            }
+          );
+          const chunkJson = await parseApiJsonSafe<MediaPrepResponse>(chunkRes);
+          if (Array.isArray(chunkJson.logs)) appendFfmpegLogs(chunkJson.logs);
+          if (!chunkRes.ok) {
+            throw new Error(chunkJson.error || `Chunk #${i + 1} failed (HTTP ${chunkRes.status})`);
+          }
+        }
+
+        setMediaName(
+          mode === 'copy'
+            ? `Running FFprobe & stream-copy remux on ${file.name}...`
+            : `Transcoding ${file.name} to H.264/AAC...`
+        );
+        res = await fetch('/api/media/prepare?action=finalize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            uploadId,
+            fileName: file.name,
+            totalChunks,
+            format,
+            mode,
+          }),
+        });
+        data = await parseApiJsonSafe<MediaPrepResponse>(res);
+      } else {
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('format', format);
+        formData.append('mode', mode);
+        res = await fetch('/api/media/prepare', { method: 'POST', body: formData });
+        data = await parseApiJsonSafe<MediaPrepResponse>(res);
+      }
+
+      if (Array.isArray(data.logs)) appendFfmpegLogs(data.logs);
+
+      if (res.status === 422 && data.canFallback) {
+        lastPreparedMetaRef.current = {
+          hash: data.hash,
+          videoCodec: data.videoCodec,
+          pixFmt: data.pixFmt,
+          audioCodec: data.audioCodec,
+        };
+        if (typeof data.durationSec === 'number' && data.durationSec > 0) {
+          setDurationMs(Math.round(data.durationSec * 1000));
+        }
+        if (typeof data.fps === 'number' && Number.isFinite(data.fps) && data.fps > 0) {
+          setVideoFps(data.fps);
+        }
+        if (Array.isArray(data.waveformPeaks)) {
+          setUploadedPeaks(data.waveformPeaks);
+        }
+        setMediaUrl(null);
+        setMediaName(`${file.name} · Stream copy requires fallback`);
+        setMediaError({
+          title: 'Untouched stream copy could not mux into MP4',
+          detail: `Streams: ${data.videoCodec ?? 'unknown'} (${data.pixFmt ?? 'n/a'}) / ${data.audioCodec ?? 'unknown'}. ${data.error || ''}`,
+          canFallback: true,
+        });
+        return;
+      }
+
       if (!res.ok || !data.mediaUrl) {
         throw new Error(data.error || 'FFmpeg remuxing failed');
       }
-      setMediaUrl(data.mediaUrl);
-      setDurationMs(Math.max(1000, Math.round((data.durationSec || 16) * 1000)));
-      setUploadedPeaks(Array.isArray(data.waveformPeaks) ? data.waveformPeaks : null);
-      setMediaName(
-        `${file.name} · ${data.videoCodec ?? 'video'}→${data.container ?? format} · ${data.audioCodec ?? 'audio'}`
-      );
+
+      applyMediaPrepSuccess(file.name, format, mode, data);
     } catch (err) {
-      setMediaName(
-        `${file.name} · FFmpeg error: ${err instanceof Error ? err.message : 'failed'}`
-      );
+      const msg = err instanceof Error ? err.message : 'failed';
+      appendFfmpegLogs([
+        {
+          stage: 'client-error',
+          detail: msg,
+          level: 'error',
+        },
+      ]);
+      setShowFfmpegLogs(true);
+      setMediaName(`${file.name} · FFmpeg error: ${msg}`);
+      setMediaError({
+        title: 'Media preparation failed',
+        detail: msg,
+        canFallback: mode === 'copy' && Boolean(lastUploadedFileRef.current),
+      });
+    }
+  };
+
+  const handleTranscodeFallback = async () => {
+    const file = lastUploadedFileRef.current;
+    if (!file || isTranscoding) return;
+    setIsTranscoding(true);
+    setMediaError(null);
+    setIsPlaying(false);
+
+    try {
+      const cachedHash = lastPreparedMetaRef.current?.hash;
+      if (cachedHash) {
+        appendFfmpegLogs([
+          {
+            stage: 'client-fallback',
+            detail: `Requesting H.264/AAC compatibility transcode from cached source (${cachedHash})`,
+            level: 'info',
+          },
+        ]);
+        setMediaName(`Transcoding ${file.name} (H.264 / AAC fallback)...`);
+        const res = await fetch('/api/media/prepare?action=transcode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            hash: cachedHash,
+            fileName: file.name,
+            format: 'mp4',
+          }),
+        });
+        const data = await parseApiJsonSafe<MediaPrepResponse>(res);
+        if (Array.isArray(data.logs)) appendFfmpegLogs(data.logs);
+        if (res.ok && data.mediaUrl) {
+          applyMediaPrepSuccess(file.name, 'mp4', 'transcode', data);
+          return;
+        }
+        if (res.status !== 404 && !data.needsReupload) {
+          throw new Error(data.error || 'Compatibility transcode failed');
+        }
+      }
+
+      await prepareViaServerFfmpeg(file, 'mp4', 'transcode');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Compatibility transcode failed';
+      appendFfmpegLogs([
+        {
+          stage: 'client-fallback-error',
+          detail: msg,
+          level: 'error',
+        },
+      ]);
+      setShowFfmpegLogs(true);
+      setMediaError({
+        title: 'Transcode fallback failed',
+        detail: msg,
+        canFallback: false,
+      });
+    } finally {
+      setIsTranscoding(false);
     }
   };
 
   const handleUploadMedia = async (file: File) => {
     if (mediaUrl?.startsWith('blob:')) URL.revokeObjectURL(mediaUrl);
     lastUploadedFileRef.current = file;
-    webmFallbackTriedRef.current = false;
+    lastPreparedMetaRef.current = null;
+    setMediaError(null);
+    setIsTranscoding(false);
     setIsPlaying(false);
     setCurrentTimeMs(0);
+    setVideoFps(24);
 
     const ext = file.name.toLowerCase();
     const needsFfmpegContainer =
@@ -312,10 +614,17 @@ export function WorkbenchShell() {
 
     if (needsFfmpegContainer) {
       setMediaUrl(null);
-      await prepareViaServerFfmpeg(file, 'mp4');
+      await prepareViaServerFfmpeg(file, 'mp4', 'copy');
       return;
     }
 
+    appendFfmpegLogs([
+      {
+        stage: 'client-direct',
+        detail: `Loading native browser media "${file.name}" via Blob URL`,
+        level: 'info',
+      },
+    ]);
     const objectUrl = URL.createObjectURL(file);
     setMediaUrl(objectUrl);
     setMediaName(file.name);
@@ -350,25 +659,43 @@ export function WorkbenchShell() {
       setDurationMs(Math.round(decoded.duration * 1000));
       await ctx.close();
     } catch {
-      await prepareViaServerFfmpeg(file, 'mp4');
+      await prepareViaServerFfmpeg(file, 'mp4', 'copy');
     }
   };
 
-  const handleMediaError = () => {
+  const handleMediaError = (err: { code?: number; message: string }) => {
     const file = lastUploadedFileRef.current;
-    if (!file || webmFallbackTriedRef.current) return;
-    webmFallbackTriedRef.current = true;
-    void prepareViaServerFfmpeg(file, 'webm');
+    const meta = lastPreparedMetaRef.current;
+    const codecHint = meta
+      ? `Codecs: ${meta.videoCodec ?? 'unknown'} (${meta.pixFmt ?? 'n/a'}) / ${meta.audioCodec ?? 'unknown'}. `
+      : '';
+    const detail = `${codecHint}${err.message}`;
+    setIsPlaying(false);
+    appendFfmpegLogs([
+      {
+        stage: 'client-decode-error',
+        detail: `HTML5 video decode failed${file ? ` for "${file.name}"` : ''}: ${detail}`,
+        level: 'error',
+      },
+    ]);
+    setMediaError({
+      title: 'Browser cannot decode stream-copied video/audio',
+      detail,
+      canFallback: Boolean(file),
+    });
   };
 
   const handleResetDemoMedia = () => {
     if (mediaUrl?.startsWith('blob:')) URL.revokeObjectURL(mediaUrl);
     lastUploadedFileRef.current = null;
-    webmFallbackTriedRef.current = false;
+    lastPreparedMetaRef.current = null;
+    setMediaError(null);
+    setIsTranscoding(false);
     setIsPlaying(false);
     setMediaUrl(null);
     setMediaName('Built-in Demo Karaoke (16.0s)');
     setDurationMs(DEMO_DURATION_MS);
+    setVideoFps(24);
     setUploadedPeaks(null);
     setCurrentTimeMs(850);
   };
@@ -460,6 +787,24 @@ export function WorkbenchShell() {
     for (const f of files) {
       zip.file(f.path, f.content);
     }
+    const octopusAssets = [
+      'subtitles-octopus.js',
+      'subtitles-octopus-worker.js',
+      'subtitles-octopus-worker.wasm',
+      'fallback.ttf',
+    ];
+    await Promise.all(
+      octopusAssets.map(async (assetName) => {
+        try {
+          const res = await fetch(`/subtitles-octopus/${assetName}`);
+          if (res.ok) {
+            zip.file(`webview/subtitles-octopus/${assetName}`, await res.arrayBuffer());
+          }
+        } catch {
+          // ignore if offline
+        }
+      })
+    );
     const blob = await zip.generateAsync({ type: 'blob' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -469,52 +814,310 @@ export function WorkbenchShell() {
     URL.revokeObjectURL(url);
   };
 
-  return (
-    <div className="min-h-screen flex flex-col bg-[#09090B] text-[#FAFAFA]">
-      {/* Strict 3-Zone Top Bar Contract */}
-      <header className="border-b border-[#27272A] bg-[#09090B]">
-        <div className="max-w-[1440px] mx-auto px-6 py-3.5 flex items-center justify-between gap-8">
-          <a
-            href="#top"
-            className="text-base font-semibold tracking-tight text-[#FAFAFA] font-[family-name:var(--font-display)] whitespace-nowrap shrink-0"
-          >
-            ASS Studio
-          </a>
+  const testbenchSection = (
+    <section id="testbench" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h2 className="text-base font-semibold text-[var(--ink-primary)] font-[family-name:var(--font-display)]">
+            Three-Pane Broadcast Editor Testbench
+          </h2>
+          <span className="px-2 py-0.5 text-[11px] font-mono border border-[#D97706] bg-[var(--bg-panel)] text-[#B45309] dark:text-[#FCD34D]">
+            inside vscode editor the size would be smaller make sure button would have easy access
+          </span>
+        </div>
+        <div className="text-xs text-[var(--ink-secondary)] font-mono tabular-nums">
+          Top-Left Video · Top-Right Waveform · Bottom Parsed ASS Grid ({assDoc.events.length} lines)
+        </div>
+      </div>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm text-[#A1A1AA]">
+      {showFfmpegLogs && (
+        <div className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] flex flex-col">
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
+            <div className="flex items-center gap-2 text-xs font-mono text-[var(--ink-primary)]">
+              <TerminalSquare className="w-3.5 h-3.5" />
+              <span>FFmpeg CLI Execution Console ({ffmpegLogs.length})</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setFfmpegLogs([])}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] border border-[var(--border-hairline)] bg-[var(--bg-editor)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Trash2 className="w-3 h-3" />
+                Clear
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFfmpegLogs(false)}
+                aria-label="Close FFmpeg log panel"
+                className="p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+          <div className="max-h-40 overflow-auto p-2.5 bg-[var(--bg-editor)] font-mono text-[11px] leading-relaxed flex flex-col gap-1">
+            {ffmpegLogs.length === 0 ? (
+              <div className="text-[var(--ink-muted)]">
+                No FFmpeg steps logged yet. Load an .mkv, .avi, .ts, or video file to trace every FFprobe and FFmpeg command line.
+              </div>
+            ) : (
+              ffmpegLogs.map((entry, idx) => (
+                <div
+                  key={`${entry.timestamp}-${idx}`}
+                  className={`border-b border-[var(--border-subtle)] pb-1 last:border-b-0 ${
+                    entry.level === 'error'
+                      ? 'text-[var(--accent-signal)]'
+                      : entry.level === 'warn'
+                        ? 'text-[#B45309] dark:text-[#FCD34D]'
+                        : 'text-[var(--ink-primary)]'
+                  }`}
+                >
+                  <span className="text-[var(--ink-muted)] mr-2 tabular-nums">
+                    [{entry.timestamp.slice(11, 23)}]
+                  </span>
+                  <span className="text-[var(--ink-secondary)] mr-2">[{entry.stage}]</span>
+                  {entry.command && (
+                    <span className="text-[var(--ink-primary)] font-semibold mr-2 break-all">
+                      $ {entry.command}
+                    </span>
+                  )}
+                  <span className="text-[var(--ink-secondary)] break-all">{entry.detail}</span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      <div
+        ref={testbenchGridRef}
+        className="grid grid-cols-1 gap-3 lg:gap-0 testbench-split-grid lg:min-h-[760px]"
+        style={
+          {
+            '--wb-col-pct': `${colSplitPct}%`,
+            '--wb-row-pct': `${rowSplitPct}%`,
+          } as React.CSSProperties
+        }
+      >
+        <VideoMonitorPane
+          lines={assDoc.events}
+          styles={assDoc.styles}
+          assContent={serializedAssText}
+          currentTimeMs={currentTimeMs}
+          durationMs={durationMs}
+          fps={videoFps}
+          isPlaying={isPlaying}
+          playbackRate={playbackRate}
+          mediaUrl={mediaUrl}
+          mediaName={mediaName}
+          hasLines={assDoc.events.length > 0}
+          isPlayingLine={isPlayingLine}
+          ffmpegLogCount={ffmpegLogs.length}
+          showFfmpegLogs={showFfmpegLogs}
+          mediaError={mediaError}
+          isTranscoding={isTranscoding}
+          onToggleFfmpegLogs={() => setShowFfmpegLogs((v) => !v)}
+          onTogglePlay={() => {
+            playLineStopMsRef.current = null;
+            setIsPlayingLine(false);
+            setIsPlaying((p) => !p);
+          }}
+          onPlayCurrentLine={handlePlayCurrentLine}
+          onPrevLine={() => handleStepLine(-1)}
+          onNextLine={() => handleStepLine(1)}
+          onSeek={handleSeek}
+          onRateChange={setPlaybackRate}
+          onUploadMedia={handleUploadMedia}
+          onResetDemoMedia={handleResetDemoMedia}
+          onTranscodeFallback={handleTranscodeFallback}
+          onMediaError={handleMediaError}
+          videoRef={videoRef}
+        />
+
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize video preview and waveform panes"
+          tabIndex={0}
+          onPointerDown={(e) => startSplitterDrag('col', e)}
+          onDoubleClick={() => setColSplitPct(50)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') setColSplitPct((p) => Math.max(25, p - 2));
+            if (e.key === 'ArrowRight') setColSplitPct((p) => Math.min(75, p + 2));
+          }}
+          title="Drag to resize Video and Waveform width (double-click to reset)"
+          className={`hidden lg:flex items-center justify-center cursor-col-resize select-none touch-none transition-colors ${
+            activeSplitter === 'col'
+              ? 'bg-[var(--accent-action)]'
+              : 'bg-[var(--bg-workbench)] hover:bg-[var(--border-hairline)]'
+          }`}
+        >
+          <div className="w-px h-8 bg-[var(--ink-muted)]" />
+        </div>
+
+        <AudioWaveformPane
+          peaks={peaks}
+          lines={assDoc.events}
+          selectedLineId={selectedLineId}
+          currentTimeMs={currentTimeMs}
+          durationMs={durationMs}
+          onSeek={handleSeek}
+          onSelectLine={(id) => setSelectedLineId(id)}
+          onAdjustLineTiming={handleAdjustLineTiming}
+        />
+
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize media row and subtitle grid height"
+          tabIndex={0}
+          onPointerDown={(e) => startSplitterDrag('row', e)}
+          onDoubleClick={() => setRowSplitPct(48)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowUp') setRowSplitPct((p) => Math.max(28, p - 2));
+            if (e.key === 'ArrowDown') setRowSplitPct((p) => Math.min(74, p + 2));
+          }}
+          title="Drag to resize Top Media and Bottom Grid height (double-click to reset)"
+          className={`hidden lg:flex lg:col-span-3 items-center justify-center cursor-row-resize select-none touch-none transition-colors ${
+            activeSplitter === 'row'
+              ? 'bg-[var(--accent-action)]'
+              : 'bg-[var(--bg-workbench)] hover:bg-[var(--border-hairline)]'
+          }`}
+        >
+          <div className="h-px w-10 bg-[var(--ink-muted)]" />
+        </div>
+
+        <div className="lg:col-span-3 min-h-0">
+          <SubtitleEditorPane
+            doc={assDoc}
+            selectedLineId={selectedLineId}
+            currentTimeMs={currentTimeMs}
+            toolbarLayout={extConfig.toolbarLayout}
+            onSelectLine={(line) => {
+              setSelectedLineId(line.id);
+              handleSeek(line.startMs);
+            }}
+            onUpdateLine={handleUpdateLine}
+            onAddLine={handleAddLine}
+            onDeleteLine={handleDeleteLine}
+            onReplaceRawSubtitle={(raw, fileName) =>
+              setAssDoc(parseSubtitleDocument(raw, fileName))
+            }
+            onChangeFormat={(sourceFormat: SubtitleFormat) =>
+              setAssDoc((prev) => ({ ...prev, sourceFormat }))
+            }
+            onUpdateScriptInfo={(scriptInfo) =>
+              setAssDoc((prev) => ({ ...prev, scriptInfo }))
+            }
+            onUpdateStyles={(styles) =>
+              setAssDoc((prev) => ({ ...prev, styles }))
+            }
+            onApplyAiPatches={handleApplyAiPatches}
+          />
+        </div>
+      </div>
+    </section>
+  );
+
+  const modeSwitcherBar = (
+    <div className="flex items-center gap-1 p-1 bg-[var(--bg-panel)] border border-[var(--border-hairline)] shrink-0">
+      {(
+        [
+          { id: 'both', label: 'Full Workbench' },
+          { id: 'scripter', label: 'Architecture & Scripter' },
+          { id: 'split', label: 'Split View' },
+          { id: 'testbench', label: '3-Pane Testbench' },
+        ] as const
+      ).map((mode) => (
+        <button
+          key={mode.id}
+          type="button"
+          onClick={() => setWorkspaceMode(mode.id)}
+          className={`px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+            workspaceMode === mode.id
+              ? 'bg-[var(--accent-action)] text-[var(--accent-action-fg)]'
+              : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+          }`}
+        >
+          {mode.label}
+        </button>
+      ))}
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[var(--bg-workbench)] text-[var(--ink-primary)]">
+      {/* Sticky Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-panel)]">
+        <div className="max-w-[1440px] mx-auto px-6 py-3 flex items-center justify-between gap-8">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <a
+              href="#top"
+              className="text-base font-semibold tracking-tight text-[var(--ink-primary)] font-[family-name:var(--font-display)] whitespace-nowrap shrink-0"
+            >
+              ASS Studio
+            </a>
+            <button
+              type="button"
+              onClick={() => applyWorkbenchTheme(theme === 'dark' ? 'light' : 'dark')}
+              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              className="p-1.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] transition-colors shrink-0"
+            >
+              {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+
+          <nav className="hidden md:flex items-center gap-6 text-sm text-[var(--ink-secondary)]">
             <a
               href="#testbench"
               onClick={() => setWorkspaceMode('both')}
-              className="hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-[var(--ink-primary)] transition-colors whitespace-nowrap shrink-0"
             >
               Testbench
             </a>
             <a
               href="#architecture"
               onClick={() => setWorkspaceMode('both')}
-              className="hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-[var(--ink-primary)] transition-colors whitespace-nowrap shrink-0"
             >
               Architecture
             </a>
             <a
               href="#scripter"
               onClick={() => setWorkspaceMode('both')}
-              className="hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0"
+              className="hover:text-[var(--ink-primary)] transition-colors whitespace-nowrap shrink-0"
             >
               Code Scripter
             </a>
             <a
               href="#workflow"
-              className="hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0"
+              onClick={() => setWorkspaceMode('both')}
+              className="hover:text-[var(--ink-primary)] transition-colors whitespace-nowrap shrink-0"
             >
               Workflow
             </a>
+            <button
+              type="button"
+              onClick={() => setWorkspaceMode((m) => (m === 'split' ? 'both' : 'split'))}
+              aria-pressed={workspaceMode === 'split'}
+              title="Toggle Split View (Top: Architecture & Scripter, Bottom: 3-Pane Testbench)"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                workspaceMode === 'split'
+                  ? 'bg-[var(--accent-action)] text-[var(--accent-action-fg)] border-[var(--border-strong)]'
+                  : 'bg-[var(--bg-editor)] text-[var(--ink-primary)] border-[var(--border-hairline)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <Rows2 className="w-3.5 h-3.5" />
+              Split View
+            </button>
           </nav>
 
           <button
             type="button"
             onClick={handleQuickExportZip}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#FAFAFA] text-[#09090B] hover:bg-[#E4E4E7] transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[var(--accent-action)] text-[var(--accent-action-fg)] hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
             Export Extension
@@ -522,219 +1125,122 @@ export function WorkbenchShell() {
         </div>
       </header>
 
-      <main id="top" className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 flex flex-col gap-8">
-        {/* Focused Editorial Header + Workspace Mode Switcher */}
-        <motion.section
-          initial={{ opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.18 }}
-          className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-[#27272A] pb-6"
+      {workspaceMode === 'split' ? (
+        <main
+          id="top"
+          className="h-[calc(100vh-55px)] max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-3 flex flex-col gap-2 overflow-hidden"
         >
-          <div className="max-w-2xl">
-            <div className="text-xs text-[#A1A1AA] font-mono mb-2">
-              VS Code Extension Architect · ASS / SRT / WebVTT · Bundled FFmpeg
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-hairline)] shrink-0">
+            <div className="text-xs font-mono text-[var(--ink-secondary)]">
+              Split View · Top: Architecture &amp; Scripter ({splitViewPct}%) · Bottom: 3-Pane Testbench ({(100 - splitViewPct).toFixed(1)}%)
             </div>
-            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#FAFAFA] font-[family-name:var(--font-display)] text-balance">
-              Native VS Code Extension Scripter for SubStation Alpha, SRT, VTT & AI Karaoke
-            </h1>
-            <p className="mt-2 text-sm text-[#A1A1AA] leading-relaxed">
-              Design and export a three-pane VS Code Custom Editor supporting .ass, .srt, and .vtt files with bundled FFmpeg media tracking, columnar line editing, and agentic batch \k-tag synchronization.
-            </p>
+            {modeSwitcherBar}
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-[#121216] border border-[#27272A] shrink-0 self-start lg:self-end">
-            {(
-              [
-                { id: 'both', label: 'Full Workbench' },
-                { id: 'scripter', label: 'Architecture & Scripter' },
-                { id: 'testbench', label: '3-Pane Testbench' },
-              ] as const
-            ).map((mode) => (
-              <button
-                key={mode.id}
-                type="button"
-                onClick={() => setWorkspaceMode(mode.id)}
-                className={`px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  workspaceMode === mode.id
-                    ? 'bg-[#FAFAFA] text-[#09090B]'
-                    : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
-                }`}
-              >
-                {mode.label}
-              </button>
-            ))}
-          </div>
-        </motion.section>
-
-        {/* Architecture & Code Scripter */}
-        {(workspaceMode === 'both' || workspaceMode === 'scripter') && (
-          <ExtensionArchitecturePanel
-            config={extConfig}
-            onChangeConfig={setExtConfig}
-          />
-        )}
-
-        {/* Exact Three-Pane Broadcast Testbench: Top-Left Video, Top-Right Audio, Bottom Subtitle Editor */}
-        {(workspaceMode === 'both' || workspaceMode === 'testbench') && (
-          <section id="testbench" className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-semibold text-[#FAFAFA] font-[family-name:var(--font-display)]">
-                Three-Pane Broadcast Editor Testbench
-              </h2>
-              <div className="text-xs text-[#A1A1AA] font-mono tabular-nums">
-                Top-Left Video · Top-Right Waveform · Bottom Parsed ASS Grid ({assDoc.events.length} lines)
-              </div>
+          <div ref={splitContainerRef} className="flex-1 min-h-0 flex flex-col">
+            <div
+              style={{ height: `${splitViewPct}%` }}
+              className="min-h-[140px] overflow-auto border border-[var(--border-hairline)] bg-[var(--bg-workbench)] p-3"
+            >
+              <ExtensionArchitecturePanel
+                config={extConfig}
+                onChangeConfig={setExtConfig}
+              />
             </div>
 
             <div
-              ref={testbenchGridRef}
-              className="grid grid-cols-1 gap-3 lg:gap-0 testbench-split-grid lg:min-h-[760px]"
-              style={
-                {
-                  '--wb-col-pct': `${colSplitPct}%`,
-                  '--wb-row-pct': `${rowSplitPct}%`,
-                } as React.CSSProperties
-              }
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize Architecture top row and Testbench bottom row"
+              tabIndex={0}
+              onPointerDown={(e) => startSplitterDrag('split', e)}
+              onDoubleClick={() => setSplitViewPct(46)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowUp') setSplitViewPct((p) => Math.max(25, p - 2));
+                if (e.key === 'ArrowDown') setSplitViewPct((p) => Math.min(75, p + 2));
+              }}
+              title="Drag to resize Top Architecture and Bottom Testbench rows (double-click to reset)"
+              className={`h-2 shrink-0 flex items-center justify-center cursor-row-resize select-none touch-none transition-colors ${
+                activeSplitter === 'split'
+                  ? 'bg-[var(--accent-action)]'
+                  : 'bg-[var(--bg-workbench)] hover:bg-[var(--border-hairline)]'
+              }`}
             >
-              <VideoMonitorPane
-                lines={assDoc.events}
-                styles={assDoc.styles}
-                currentTimeMs={currentTimeMs}
-                durationMs={durationMs}
-                isPlaying={isPlaying}
-                playbackRate={playbackRate}
-                mediaUrl={mediaUrl}
-                mediaName={mediaName}
-                hasLines={assDoc.events.length > 0}
-                isPlayingLine={isPlayingLine}
-                onTogglePlay={() => {
-                  playLineStopMsRef.current = null;
-                  setIsPlayingLine(false);
-                  setIsPlaying((p) => !p);
-                }}
-                onPlayCurrentLine={handlePlayCurrentLine}
-                onPrevLine={() => handleStepLine(-1)}
-                onNextLine={() => handleStepLine(1)}
-                onSeek={handleSeek}
-                onRateChange={setPlaybackRate}
-                onUploadMedia={handleUploadMedia}
-                onResetDemoMedia={handleResetDemoMedia}
-                onMediaError={handleMediaError}
-                videoRef={videoRef}
-              />
+              <div className="h-px w-12 bg-[var(--ink-muted)]" />
+            </div>
 
-              <div
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="Resize video preview and waveform panes"
-                tabIndex={0}
-                onPointerDown={(e) => startSplitterDrag('col', e)}
-                onDoubleClick={() => setColSplitPct(50)}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowLeft') setColSplitPct((p) => Math.max(25, p - 2));
-                  if (e.key === 'ArrowRight') setColSplitPct((p) => Math.min(75, p + 2));
-                }}
-                title="Drag to resize Video and Waveform width (double-click to reset)"
-                className={`hidden lg:flex items-center justify-center cursor-col-resize select-none touch-none transition-colors ${
-                  activeSplitter === 'col' ? 'bg-[#FAFAFA]' : 'bg-[#09090B] hover:bg-[#3F3F46]'
-                }`}
-              >
-                <div className="w-px h-8 bg-[#52525B]" />
+            <div className="flex-1 min-h-[180px] overflow-auto border border-[var(--border-hairline)] bg-[var(--bg-workbench)] p-3">
+              {testbenchSection}
+            </div>
+          </div>
+        </main>
+      ) : (
+        <main id="top" className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 flex flex-col gap-8">
+          {/* Focused Editorial Header + Workspace Mode Switcher */}
+          <motion.section
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.18 }}
+            className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-[var(--border-hairline)] pb-6"
+          >
+            <div className="max-w-2xl">
+              <div className="text-xs text-[var(--ink-secondary)] font-mono mb-2">
+                VS Code Extension Architect · ASS / SRT / WebVTT · Bundled FFmpeg
               </div>
+              <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--ink-primary)] font-[family-name:var(--font-display)] text-balance">
+                Native VS Code Extension Scripter for SubStation Alpha, SRT, VTT &amp; AI Karaoke
+              </h1>
+              <p className="mt-2 text-sm text-[var(--ink-secondary)] leading-relaxed">
+                Design and export a three-pane VS Code Custom Editor supporting .ass, .srt, and .vtt files with bundled FFmpeg media tracking, columnar line editing, and agentic batch \k-tag synchronization.
+              </p>
+            </div>
 
-              <AudioWaveformPane
-                peaks={peaks}
-                lines={assDoc.events}
-                selectedLineId={selectedLineId}
-                currentTimeMs={currentTimeMs}
-                durationMs={durationMs}
-                onSeek={handleSeek}
-                onSelectLine={(id) => setSelectedLineId(id)}
-                onAdjustLineTiming={handleAdjustLineTiming}
-              />
+            <div className="self-start lg:self-end">{modeSwitcherBar}</div>
+          </motion.section>
 
-              <div
-                role="separator"
-                aria-orientation="horizontal"
-                aria-label="Resize media row and subtitle grid height"
-                tabIndex={0}
-                onPointerDown={(e) => startSplitterDrag('row', e)}
-                onDoubleClick={() => setRowSplitPct(48)}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowUp') setRowSplitPct((p) => Math.max(28, p - 2));
-                  if (e.key === 'ArrowDown') setRowSplitPct((p) => Math.min(74, p + 2));
-                }}
-                title="Drag to resize Top Media and Bottom Grid height (double-click to reset)"
-                className={`hidden lg:flex lg:col-span-3 items-center justify-center cursor-row-resize select-none touch-none transition-colors ${
-                  activeSplitter === 'row' ? 'bg-[#FAFAFA]' : 'bg-[#09090B] hover:bg-[#3F3F46]'
-                }`}
-              >
-                <div className="h-px w-10 bg-[#52525B]" />
-              </div>
+          {/* Architecture & Code Scripter */}
+          {(workspaceMode === 'both' || workspaceMode === 'scripter') && (
+            <ExtensionArchitecturePanel
+              config={extConfig}
+              onChangeConfig={setExtConfig}
+            />
+          )}
 
-              <div className="lg:col-span-3 min-h-0">
-                <SubtitleEditorPane
-                  doc={assDoc}
-                  selectedLineId={selectedLineId}
-                  currentTimeMs={currentTimeMs}
-                  toolbarLayout={extConfig.toolbarLayout}
-                  onSelectLine={(line) => {
-                    setSelectedLineId(line.id);
-                    handleSeek(line.startMs);
-                  }}
-                  onUpdateLine={handleUpdateLine}
-                  onAddLine={handleAddLine}
-                  onDeleteLine={handleDeleteLine}
-                  onReplaceRawSubtitle={(raw, fileName) =>
-                    setAssDoc(parseSubtitleDocument(raw, fileName))
-                  }
-                  onChangeFormat={(sourceFormat: SubtitleFormat) =>
-                    setAssDoc((prev) => ({ ...prev, sourceFormat }))
-                  }
-                  onUpdateScriptInfo={(scriptInfo) =>
-                    setAssDoc((prev) => ({ ...prev, scriptInfo }))
-                  }
-                  onUpdateStyles={(styles) =>
-                    setAssDoc((prev) => ({ ...prev, styles }))
-                  }
-                  onApplyAiPatches={handleApplyAiPatches}
-                />
-              </div>
+          {/* Exact Three-Pane Broadcast Testbench: Top-Left Video, Top-Right Audio, Bottom Subtitle Editor */}
+          {(workspaceMode === 'both' || workspaceMode === 'testbench') && testbenchSection}
+
+          {/* Concise Agentic Workflow Reference */}
+          <section
+            id="workflow"
+            className="border-t border-[var(--border-hairline)] pt-6 grid grid-cols-1 md:grid-cols-3 gap-6 text-xs text-[var(--ink-secondary)]"
+          >
+            <div>
+              <h3 className="text-sm font-medium text-[var(--ink-primary)]">
+                01. On-Demand FFmpeg &amp; FFprobe Sidecar
+              </h3>
+              <p className="mt-1.5 leading-relaxed">
+                On first media load, the exported VS Code extension checks system PATH and local storage for FFmpeg/FFprobe, prompting to download if missing—keeping the VSIX lean while remuxing MKV/AVI containers and extracting PCM waveform peaks.
+              </p>
+            </div>
+            <div>
+              <h3 className="text-sm font-medium text-[var(--ink-primary)]">
+                02. Columnar ASS + Lua/Python Syntax
+              </h3>
+              <p className="mt-1.5 leading-relaxed">
+                Every Dialogue event maps cleanly to Line #, Layer, Start, End, and Dialog columns while TextMate grammars highlight \k, \kf, \ko, and override blocks alongside Lua karaskel and Python pysubs2 helpers.
+              </p>
+            </div>
+            <div>
+              <h3 className="text-sm font-medium text-[var(--ink-primary)]">
+                03. Agentic Karaoke Batch Synchronization
+              </h3>
+              <p className="mt-1.5 leading-relaxed">
+                Instead of fragile GUI automation via an Aegisub MCP server, the extension exposes a structured vscode.lm tool so AI coding assistants edit timing, layers, and syllable \k tags directly through WorkspaceEdit diffs.
+              </p>
             </div>
           </section>
-        )}
-
-        {/* Concise Agentic Workflow Reference */}
-        <section
-          id="workflow"
-          className="border-t border-[#27272A] pt-6 grid grid-cols-1 md:grid-cols-3 gap-6 text-xs text-[#A1A1AA]"
-        >
-          <div>
-            <h3 className="text-sm font-medium text-[#FAFAFA]">
-              01. On-Demand FFmpeg &amp; FFprobe Sidecar
-            </h3>
-            <p className="mt-1.5 leading-relaxed">
-              On first media load, the exported VS Code extension checks system PATH and local storage for FFmpeg/FFprobe, prompting to download if missing—keeping the VSIX lean while remuxing MKV/AVI containers and extracting PCM waveform peaks.
-            </p>
-          </div>
-          <div>
-            <h3 className="text-sm font-medium text-[#FAFAFA]">
-              02. Columnar ASS + Lua/Python Syntax
-            </h3>
-            <p className="mt-1.5 leading-relaxed">
-              Every Dialogue event maps cleanly to Line #, Layer, Start, End, and Dialog columns while TextMate grammars highlight \k, \kf, \ko, and override blocks alongside Lua karaskel and Python pysubs2 helpers.
-            </p>
-          </div>
-          <div>
-            <h3 className="text-sm font-medium text-[#FAFAFA]">
-              03. Agentic Karaoke Batch Synchronization
-            </h3>
-            <p className="mt-1.5 leading-relaxed">
-              Instead of fragile GUI automation via an Aegisub MCP server, the extension exposes a structured vscode.lm tool so AI coding assistants edit timing, layers, and syllable \k tags directly through WorkspaceEdit diffs.
-            </p>
-          </div>
-        </section>
-      </main>
+        </main>
+      )}
     </div>
   );
 }

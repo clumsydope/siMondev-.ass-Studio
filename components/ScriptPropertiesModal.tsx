@@ -76,23 +76,23 @@ export function ScriptPropertiesModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Script Properties"
     >
-      <div className="w-full max-w-2xl bg-[#0D0D10] border border-[#27272A] flex flex-col max-h-[90vh]">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#27272A] bg-[#121216]">
+      <div className="w-full max-w-2xl bg-[var(--bg-panel)] border border-[var(--border-hairline)] flex flex-col max-h-[90vh]">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
           <div className="flex items-center gap-2">
-            <FileSliders className="w-4 h-4 text-[#FAFAFA]" />
-            <h2 className="text-sm font-semibold text-[#FAFAFA]">Script Properties</h2>
-            <span className="text-xs font-mono text-[#71717A]">· [Script Info]</span>
+            <FileSliders className="w-4 h-4 text-[var(--ink-primary)]" />
+            <h2 className="text-sm font-semibold text-[var(--ink-primary)]">Script Properties</h2>
+            <span className="text-xs font-mono text-[var(--ink-muted)]">· [Script Info]</span>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close Script Properties"
-            className="p-1 text-[#A1A1AA] hover:text-[#FAFAFA]"
+            className="p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           >
             <X className="w-4 h-4" />
           </button>
@@ -100,74 +100,74 @@ export function ScriptPropertiesModal({
 
         <form onSubmit={handleApply} className="overflow-auto p-4 flex flex-col gap-5">
           {sourceFormat !== 'ass' && (
-            <div className="p-2.5 border border-[#D97706] bg-[#121216] text-xs text-[#FCD34D]">
+            <div className="p-2.5 border border-[#D97706] bg-[var(--bg-elevated)] text-xs text-[#B45309] dark:text-[#FCD34D]">
               Currently viewing .{sourceFormat.toUpperCase()}. Changes here update the internal [Script Info] header and will be included when exporting as .ASS.
             </div>
           )}
 
           {/* Credits & Metadata */}
           <div className="flex flex-col gap-3">
-            <h3 className="text-xs font-medium text-[#A1A1AA] border-b border-[#18181B] pb-1.5">
+            <h3 className="text-xs font-medium text-[var(--ink-secondary)] border-b border-[var(--border-subtle)] pb-1.5">
               Script Credits & Title
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="flex flex-col gap-1 text-xs sm:col-span-2">
-                <span className="text-[#A1A1AA]">Title</span>
+                <span className="text-[var(--ink-secondary)]">Title</span>
                 <input
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  className="px-2.5 py-1.5 bg-[#09090B] border border-[#27272A] text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+                  className="px-2.5 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-focus)]"
                 />
               </label>
 
               <label className="flex flex-col gap-1 text-xs">
-                <span className="text-[#A1A1AA]">Original Script</span>
+                <span className="text-[var(--ink-secondary)]">Original Script</span>
                 <input
                   type="text"
                   value={originalScript}
                   onChange={(e) => setOriginalScript(e.target.value)}
-                  className="px-2.5 py-1.5 bg-[#09090B] border border-[#27272A] text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+                  className="px-2.5 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-focus)]"
                 />
               </label>
 
               <label className="flex flex-col gap-1 text-xs">
-                <span className="text-[#A1A1AA]">Original Translation</span>
+                <span className="text-[var(--ink-secondary)]">Original Translation</span>
                 <input
                   type="text"
                   value={originalTranslation}
                   onChange={(e) => setOriginalTranslation(e.target.value)}
-                  className="px-2.5 py-1.5 bg-[#09090B] border border-[#27272A] text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+                  className="px-2.5 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-focus)]"
                 />
               </label>
 
               <label className="flex flex-col gap-1 text-xs">
-                <span className="text-[#A1A1AA]">Original Editing</span>
+                <span className="text-[var(--ink-secondary)]">Original Editing</span>
                 <input
                   type="text"
                   value={originalEditing}
                   onChange={(e) => setOriginalEditing(e.target.value)}
-                  className="px-2.5 py-1.5 bg-[#09090B] border border-[#27272A] text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+                  className="px-2.5 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-focus)]"
                 />
               </label>
 
               <label className="flex flex-col gap-1 text-xs">
-                <span className="text-[#A1A1AA]">Original Timing</span>
+                <span className="text-[var(--ink-secondary)]">Original Timing</span>
                 <input
                   type="text"
                   value={originalTiming}
                   onChange={(e) => setOriginalTiming(e.target.value)}
-                  className="px-2.5 py-1.5 bg-[#09090B] border border-[#27272A] text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+                  className="px-2.5 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-focus)]"
                 />
               </label>
 
               <label className="flex flex-col gap-1 text-xs sm:col-span-2">
-                <span className="text-[#A1A1AA]">Script Updated By</span>
+                <span className="text-[var(--ink-secondary)]">Script Updated By</span>
                 <input
                   type="text"
                   value={updatedBy}
                   onChange={(e) => setUpdatedBy(e.target.value)}
-                  className="px-2.5 py-1.5 bg-[#09090B] border border-[#27272A] text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+                  className="px-2.5 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-focus)]"
                 />
               </label>
             </div>
@@ -175,8 +175,8 @@ export function ScriptPropertiesModal({
 
           {/* Video & Rendering Matrix */}
           <div className="flex flex-col gap-3">
-            <div className="flex items-center justify-between border-b border-[#18181B] pb-1.5">
-              <h3 className="text-xs font-medium text-[#A1A1AA]">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-1.5">
+              <h3 className="text-xs font-medium text-[var(--ink-secondary)]">
                 Resolution, YCbCr Matrix & Wrapping
               </h3>
               <div className="flex items-center gap-1.5">
@@ -192,7 +192,7 @@ export function ScriptPropertiesModal({
                       setPlayResX(preset.x);
                       setPlayResY(preset.y);
                     }}
-                    className="px-2 py-0.5 text-[11px] font-mono border border-[#27272A] text-[#D4D4D8] hover:bg-[#18181B]"
+                    className="px-2 py-0.5 text-[11px] font-mono border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
                   >
                     {preset.label}
                   </button>
@@ -202,33 +202,33 @@ export function ScriptPropertiesModal({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="flex flex-col gap-1 text-xs">
-                <span className="text-[#A1A1AA]">PlayResX (Width)</span>
+                <span className="text-[var(--ink-secondary)]">PlayResX (Width)</span>
                 <input
                   type="number"
                   min={1}
                   value={playResX}
                   onChange={(e) => setPlayResX(e.target.value)}
-                  className="px-2.5 py-1.5 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums focus:outline-none focus:border-[#FAFAFA]"
+                  className="px-2.5 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] tabular-nums focus:outline-none focus:border-[var(--accent-focus)]"
                 />
               </label>
 
               <label className="flex flex-col gap-1 text-xs">
-                <span className="text-[#A1A1AA]">PlayResY (Height)</span>
+                <span className="text-[var(--ink-secondary)]">PlayResY (Height)</span>
                 <input
                   type="number"
                   min={1}
                   value={playResY}
                   onChange={(e) => setPlayResY(e.target.value)}
-                  className="px-2.5 py-1.5 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums focus:outline-none focus:border-[#FAFAFA]"
+                  className="px-2.5 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] tabular-nums focus:outline-none focus:border-[var(--accent-focus)]"
                 />
               </label>
 
               <label className="flex flex-col gap-1 text-xs">
-                <span className="text-[#A1A1AA]">YCbCr Matrix</span>
+                <span className="text-[var(--ink-secondary)]">YCbCr Matrix</span>
                 <select
                   value={ycbcrMatrix}
                   onChange={(e) => setYcbcrMatrix(e.target.value)}
-                  className="px-2.5 py-1.5 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+                  className="px-2.5 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-focus)]"
                 >
                   <option value="TV.709">TV.709 (HD Standard)</option>
                   <option value="PC.709">PC.709</option>
@@ -239,11 +239,11 @@ export function ScriptPropertiesModal({
               </label>
 
               <label className="flex flex-col gap-1 text-xs">
-                <span className="text-[#A1A1AA]">Wrap Style</span>
+                <span className="text-[var(--ink-secondary)]">Wrap Style</span>
                 <select
                   value={wrapStyle}
                   onChange={(e) => setWrapStyle(e.target.value)}
-                  className="px-2.5 py-1.5 bg-[#09090B] border border-[#27272A] text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+                  className="px-2.5 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-focus)]"
                 >
                   <option value="0">0: Smart wrapping (even lines, top wider)</option>
                   <option value="1">1: End-of-line word wrap (only \N breaks)</option>
@@ -257,26 +257,26 @@ export function ScriptPropertiesModal({
                   type="checkbox"
                   checked={scaledBorder.toLowerCase() === 'yes'}
                   onChange={(e) => setScaledBorder(e.target.checked ? 'yes' : 'no')}
-                  className="accent-[#FAFAFA]"
+                  className="accent-[var(--accent-action)]"
                 />
-                <span className="text-[#D4D4D8]">
+                <span className="text-[var(--ink-secondary)]">
                   ScaledBorderAndShadow (scale outline & shadow relative to PlayRes)
                 </span>
               </label>
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#27272A]">
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--border-hairline)]">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-1.5 text-xs text-[#D4D4D8] border border-[#27272A] hover:bg-[#18181B]"
+              className="px-4 py-1.5 text-xs text-[var(--ink-secondary)] border border-[var(--border-hairline)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium bg-[#FAFAFA] text-[#09090B] hover:bg-[#E4E4E7]"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium bg-[var(--accent-action)] text-[var(--accent-action-fg)] hover:opacity-90"
             >
               <Save className="w-3.5 h-3.5" />
               Save Properties

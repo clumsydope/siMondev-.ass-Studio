@@ -13,25 +13,25 @@ interface SyntaxCodeBlockProps {
 function tokenClassName(kind: HighlightToken['kind']): string {
   switch (kind) {
     case 'section':
-      return 'text-[#FAFAFA] font-semibold';
+      return 'text-[var(--ink-primary)] font-semibold';
     case 'keyword':
-      return 'text-[#FAFAFA] font-medium';
+      return 'text-[var(--ink-primary)] font-medium';
     case 'tag-karaoke':
-      return 'bg-[#27272A] text-[#FAFAFA] underline decoration-[#A1A1AA] underline-offset-2 px-0.5';
+      return 'bg-[var(--bg-hover)] text-[var(--ink-primary)] underline decoration-[var(--ink-secondary)] underline-offset-2 px-0.5';
     case 'tag-override':
-      return 'text-[#E4E4E7]';
+      return 'text-[var(--ink-primary)]';
     case 'tag-brace':
-      return 'text-[#71717A]';
+      return 'text-[var(--ink-muted)]';
     case 'number':
-      return 'text-[#D4D4D8]';
+      return 'text-[var(--ink-secondary)]';
     case 'string':
-      return 'text-[#D4D4D8] italic';
+      return 'text-[var(--ink-secondary)] italic';
     case 'comment':
-      return 'text-[#71717A]';
+      return 'text-[var(--ink-muted)]';
     case 'operator':
-      return 'text-[#A1A1AA]';
+      return 'text-[var(--ink-secondary)]';
     default:
-      return 'text-[#D4D4D8]';
+      return 'text-[var(--ink-primary)]';
   }
 }
 
@@ -45,16 +45,16 @@ export function SyntaxCodeBlock({
 
   return (
     <div
-      className={`overflow-auto bg-[#09090B] border border-[#27272A] font-mono text-xs leading-5 ${maxHeightClass}`}
+      className={`overflow-auto bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs leading-5 ${maxHeightClass}`}
     >
       <table className="w-full border-collapse">
         <tbody>
           {lines.map((line, idx) => {
             const tokens = tokenizeCodeLine(line, language);
             return (
-              <tr key={idx} className="hover:bg-[#121216]">
+              <tr key={idx} className="hover:bg-[var(--bg-hover)]">
                 {showLineNumbers && (
-                  <td className="w-11 select-none border-r border-[#18181B] px-2.5 py-0.5 text-right text-[#52525B] tabular-nums align-top">
+                  <td className="w-11 select-none border-r border-[var(--border-subtle)] px-2.5 py-0.5 text-right text-[var(--ink-muted)] tabular-nums align-top">
                     {idx + 1}
                   </td>
                 )}

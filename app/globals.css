@@ -2,7 +2,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
 @theme {
   --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
@@ -10,18 +10,80 @@
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
-@layer base {
-  html {
-    color-scheme: dark;
-  }
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-workbench: #09090b;
+  --bg-panel: #0d0d10;
+  --bg-editor: #09090b;
+  --bg-elevated: #121216;
+  --bg-hover: #18181b;
+  --bg-row-odd: #09090b;
+  --bg-row-even: #111115;
+  --bg-row-selected: #1e1e24;
+  --bg-row-playhead: #15151a;
 
+  --ink-primary: #fafafa;
+  --ink-secondary: #a1a1aa;
+  --ink-muted: #71717a;
+
+  --accent-action: #fafafa;
+  --accent-action-fg: #09090b;
+  --accent-signal: #e03131;
+  --accent-focus: #fafafa;
+
+  --border-hairline: #27272a;
+  --border-subtle: #18181b;
+  --border-strong: #fafafa;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  /* Layered Workbench Surfaces (Zero-Glare Stone) */
+  --bg-workbench: #E8E9EC;     /* Outer frame / Activity bar */
+  --bg-panel: #F4F5F7;         /* Sidebars & inspector panels */
+  --bg-editor: #FFFFFF;        /* Active canvas / live preview */
+  --bg-elevated: #FFFFFF;      /* Modals & dropdowns */
+  --bg-hover: #E0E2E7;         /* List item & button hover */
+  --bg-row-odd: #FFFFFF;
+  --bg-row-even: #F2F3F6;
+  --bg-row-selected: #DCE1EB;
+  --bg-row-playhead: #EAECEF;
+
+  /* Broadcast Ink (High-Contrast Monochrome) */
+  --ink-primary: #111215;      /* Active labels, headings, values */
+  --ink-secondary: #4B505C;    /* Descriptions, line numbers */
+  --ink-muted: #7C8290;        /* Placeholders, disabled icons */
+
+  /* Utilitarian Broadcast Accents */
+  --accent-action: #111215;    /* Primary "Export .VSIX" CTA (Invert to white text) */
+  --accent-action-fg: #FFFFFF;
+  --accent-signal: #E03131;    /* Live status / Active tab indicator */
+  --accent-focus: #0055FF;     /* Keyboard focus ring & active input */
+
+  /* Structural Grid Lines */
+  --border-hairline: #D4D7DE;  /* Pane dividers */
+  --border-subtle: #E2E4E9;
+  --border-strong: #111215;    /* Active panel / button outlines */
+}
+
+@layer base {
   body {
-    background-color: #09090B;
-    color: #FAFAFA;
+    background-color: var(--bg-workbench);
+    color: var(--ink-primary);
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--accent-focus);
+    outline-offset: 1px;
   }
 }
 
@@ -32,15 +94,15 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #09090B;
+  background: var(--bg-workbench);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #27272A;
+  background: var(--border-hairline);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3F3F46;
+  background: var(--ink-muted);
 }
 
 @media (min-width: 1024px) {

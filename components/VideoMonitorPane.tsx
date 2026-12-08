@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Play,
   Pause,
+  CirclePlay,
   SkipBack,
   SkipForward,
   ChevronLeft,
@@ -11,27 +12,101 @@ import {
   Upload,
   RotateCcw,
   Film,
+  TerminalSquare,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
 import {
   AssDialogueLine,
   AssStyle,
   assHexToRgba,
-  formatMsToBroadcastTimecode,
   parseKaraokeTokens,
   stripAssTags,
+  formatMsToBroadcastTimecode,
 } from '@/lib/ass-parser';
+
+interface SubtitlesOctopusInstance {
+  resize: (width?: number, height?: number, top?: number, left?: number) => void;
+  setCurrentTime: (currentTimeSec: number) => void;
+  setTrack: (content: string) => void;
+  setIsPaused: (isPaused: boolean, currentTimeSec: number) => void;
+  setRate: (rate: number) => void;
+  dispose: () => void;
+}
+
+interface SubtitlesOctopusConstructor {
+  new (options: {
+    canvas: HTMLCanvasElement;
+    subContent?: string;
+    availableFonts?: Record<string, string>;
+    fallbackFont?: string;
+    workerUrl?: string;
+    targetFps?: number;
+    prescaleFactor?: number;
+    onReady?: () => void;
+    onError?: (err: unknown) => void;
+  }): SubtitlesOctopusInstance;
+}
+
+let octopusScriptPromise: Promise<SubtitlesOctopusConstructor> | null = null;
+
+function loadSubtitlesOctopusScript(): Promise<SubtitlesOctopusConstructor> {
+  if (typeof window === 'undefined') {
+    return Promise.reject(new Error('SubtitlesOctopus requires a browser environment'));
+  }
+  const win = window as unknown as { SubtitlesOctopus?: SubtitlesOctopusConstructor };
+  if (win.SubtitlesOctopus) {
+    return Promise.resolve(win.SubtitlesOctopus);
+  }
+  if (!octopusScriptPromise) {
+    octopusScriptPromise = new Promise<SubtitlesOctopusConstructor>((resolve, reject) => {
+      const existing = document.querySelector<HTMLScriptElement>('script[data-subtitles-octopus="1"]');
+      if (existing && win.SubtitlesOctopus) {
+        resolve(win.SubtitlesOctopus);
+        return;
+      }
+      const script = existing ?? document.createElement('script');
+      script.src = '/subtitles-octopus/subtitles-octopus.js';
+      script.async = true;
+      script.dataset.subtitlesOctopus = '1';
+      script.onload = () => {
+        if (win.SubtitlesOctopus) {
+          resolve(win.SubtitlesOctopus);
+        } else {
+          octopusScriptPromise = null;
+          reject(new Error('SubtitlesOctopus global not found after script load'));
+        }
+      };
+      script.onerror = () => {
+        octopusScriptPromise = null;
+        reject(new Error('Failed to load /subtitles-octopus/subtitles-octopus.js'));
+      };
+      if (!existing) {
+        document.head.appendChild(script);
+      }
+    });
+  }
+  return octopusScriptPromise;
+}
 
 interface VideoMonitorPaneProps {
   lines: AssDialogueLine[];
   styles: AssStyle[];
+  assContent: string;
   currentTimeMs: number;
   durationMs: number;
+  fps?: number;
   isPlaying: boolean;
   playbackRate: number;
   mediaUrl: string | null;
   mediaName: string;
   hasLines?: boolean;
   isPlayingLine?: boolean;
+  ffmpegLogCount?: number;
+  showFfmpegLogs?: boolean;
+  mediaError?: { title: string; detail: string; canFallback: boolean } | null;
+  isTranscoding?: boolean;
+  onToggleFfmpegLogs?: () => void;
   onTogglePlay: () => void;
   onPlayCurrentLine?: () => void;
   onPrevLine?: () => void;
@@ -40,21 +115,29 @@ interface VideoMonitorPaneProps {
   onRateChange: (rate: number) => void;
   onUploadMedia: (file: File) => void;
   onResetDemoMedia: () => void;
-  onMediaError?: () => void;
+  onTranscodeFallback?: () => void;
+  onMediaError?: (err: { code?: number; message: string }) => void;
   videoRef: React.RefObject<HTMLVideoElement | null>;
 }
 
 export function VideoMonitorPane({
   lines,
   styles,
+  assContent,
   currentTimeMs,
   durationMs,
+  fps = 24,
   isPlaying,
   playbackRate,
   mediaUrl,
   mediaName,
   hasLines = lines.length > 0,
   isPlayingLine = false,
+  ffmpegLogCount = 0,
+  showFfmpegLogs = false,
+  mediaError = null,
+  isTranscoding = false,
+  onToggleFfmpegLogs,
   onTogglePlay,
   onPlayCurrentLine,
   onPrevLine,
@@ -63,15 +146,206 @@ export function VideoMonitorPane({
   onRateChange,
   onUploadMedia,
   onResetDemoMedia,
+  onTranscodeFallback,
   onMediaError,
   videoRef,
 }: VideoMonitorPaneProps) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const demoCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const assCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const octopusRef = useRef<SubtitlesOctopusInstance | null>(null);
+  const octopusReadyRef = useRef<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const currentTimeMsRef = useRef(currentTimeMs);
+  const isPlayingRef = useRef(isPlaying);
+  const playbackRateRef = useRef(playbackRate);
+  const assContentRef = useRef(assContent);
+  const lastOctopusTimeSyncRef = useRef<number>(0);
+
+  useEffect(() => {
+    currentTimeMsRef.current = currentTimeMs;
+    isPlayingRef.current = isPlaying;
+    playbackRateRef.current = playbackRate;
+    assContentRef.current = assContent;
+  }, [currentTimeMs, isPlaying, playbackRate, assContent]);
+
+  const [editingFrame, setEditingFrame] = useState(false);
+  const [frameDraft, setFrameDraft] = useState('');
+  const [octopusMode, setOctopusMode] = useState<'loading' | 'ready' | 'fallback'>('loading');
+  const [overlayBox, setOverlayBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }>({ left: 0, top: 0, width: 640, height: 360 });
+
+  const safeFps = fps > 0 ? fps : 24;
+  const currentFrame = Math.max(0, Math.round((currentTimeMs / 1000) * safeFps));
+  const maxFrame = Math.max(0, Math.round((durationMs / 1000) * safeFps));
+
+  const commitFrameJump = (rawValue: string) => {
+    const parsed = Number.parseInt(rawValue.trim(), 10);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      const clampedFrame = Math.min(maxFrame, Math.max(0, parsed));
+      const targetMs = Math.min(durationMs, Math.max(0, Math.round((clampedFrame / safeFps) * 1000)));
+      onSeek(targetMs);
+    }
+    setEditingFrame(false);
+  };
 
   const activeLines = lines.filter(
     (l) => !l.isComment && currentTimeMs >= l.startMs && currentTimeMs <= l.endMs
   );
+
+  // Compute exact letterboxed frame rectangle for the libass SubtitlesOctopus canvas
+  const syncOverlayBounds = useCallback(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const stageW = stageEl.clientWidth;
+    const stageH = stageEl.clientHeight;
+    if (stageW <= 0 || stageH <= 0) return;
+
+    const videoEl = videoRef.current;
+    let ratio = 16 / 9;
+    if (mediaUrl && videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+      ratio = videoEl.videoWidth / videoEl.videoHeight;
+    }
+
+    const stageRatio = stageW / stageH;
+    let drawW = stageW;
+    let drawH = stageH;
+    if (stageRatio > ratio) {
+      drawW = Math.max(2, Math.floor(stageH * ratio));
+    } else {
+      drawH = Math.max(2, Math.floor(stageW / ratio));
+    }
+    const left = Math.floor((stageW - drawW) / 2);
+    const top = Math.floor((stageH - drawH) / 2);
+
+    setOverlayBox((prev) =>
+      prev.left === left && prev.top === top && prev.width === drawW && prev.height === drawH
+        ? prev
+        : { left, top, width: drawW, height: drawH }
+    );
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const pixelW = Math.max(2, Math.round(drawW * dpr));
+    const pixelH = Math.max(2, Math.round(drawH * dpr));
+    const octopus = octopusRef.current;
+    if (octopus && octopusReadyRef.current) {
+      octopus.resize(pixelW, pixelH);
+      octopus.setCurrentTime(currentTimeMsRef.current / 1000);
+    }
+  }, [mediaUrl, videoRef]);
+
+  useEffect(() => {
+    syncOverlayBounds();
+    const stageEl = stageRef.current;
+    if (!stageEl || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => syncOverlayBounds());
+    ro.observe(stageEl);
+    return () => ro.disconnect();
+  }, [syncOverlayBounds]);
+
+  // Persistent SubtitlesOctopus WASM libass instance bound to dedicated overlay canvas
+  useEffect(() => {
+    let cancelled = false;
+    const assCanvas = assCanvasRef.current;
+    if (!assCanvas) return;
+
+    const stageEl = stageRef.current;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const initW = Math.max(320, Math.round((stageEl?.clientWidth || 640) * dpr));
+    const initH = Math.max(180, Math.round((stageEl?.clientHeight || 360) * dpr));
+    assCanvas.width = initW;
+    assCanvas.height = initH;
+
+    loadSubtitlesOctopusScript()
+      .then((SubtitlesOctopusCtor) => {
+        if (cancelled || !assCanvasRef.current) return;
+        const instance = new SubtitlesOctopusCtor({
+          canvas: assCanvasRef.current,
+          subContent: assContentRef.current,
+          availableFonts: {
+            'liberation sans': '/subtitles-octopus/fallback.ttf',
+            arial: '/subtitles-octopus/fallback.ttf',
+            'plus jakarta sans': '/subtitles-octopus/fallback.ttf',
+            'jetbrains mono': '/subtitles-octopus/fallback.ttf',
+            'sans-serif': '/subtitles-octopus/fallback.ttf',
+          },
+          fallbackFont: '/subtitles-octopus/fallback.ttf',
+          workerUrl: '/subtitles-octopus/subtitles-octopus-worker.js',
+          targetFps: 30,
+          prescaleFactor: 1.0,
+          onReady: () => {
+            if (cancelled) return;
+            octopusReadyRef.current = true;
+            setOctopusMode('ready');
+            syncOverlayBounds();
+            instance.setRate(playbackRateRef.current);
+            instance.setIsPaused(!isPlayingRef.current, currentTimeMsRef.current / 1000);
+            instance.setCurrentTime(currentTimeMsRef.current / 1000);
+          },
+          onError: (err) => {
+            console.error('SubtitlesOctopus WASM error:', err);
+            if (!cancelled) {
+              octopusReadyRef.current = false;
+              setOctopusMode('fallback');
+            }
+          },
+        });
+        octopusRef.current = instance;
+      })
+      .catch((err) => {
+        console.error('Could not load SubtitlesOctopus runtime:', err);
+        if (!cancelled) {
+          octopusReadyRef.current = false;
+          setOctopusMode('fallback');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      octopusReadyRef.current = false;
+      if (octopusRef.current) {
+        try {
+          octopusRef.current.dispose();
+        } catch {
+          // ignore dispose error on unmount
+        }
+        octopusRef.current = null;
+      }
+    };
+  }, [syncOverlayBounds]);
+
+  // Push live ASS script/style/karaoke changes immediately into libass WASM
+  useEffect(() => {
+    const octopus = octopusRef.current;
+    if (!octopus || !octopusReadyRef.current) return;
+    octopus.setTrack(assContent);
+    octopus.setCurrentTime(currentTimeMsRef.current / 1000);
+  }, [assContent]);
+
+  // Sync play/pause & rate state with SubtitlesOctopus worker
+  useEffect(() => {
+    const octopus = octopusRef.current;
+    if (!octopus || !octopusReadyRef.current) return;
+    octopus.setRate(playbackRate);
+    octopus.setIsPaused(!isPlaying, currentTimeMsRef.current / 1000);
+    octopus.setCurrentTime(currentTimeMsRef.current / 1000);
+  }, [isPlaying, playbackRate]);
+
+  // Sync playhead timestamp on scrub/frame-step and periodic drift lock during playback
+  useEffect(() => {
+    const octopus = octopusRef.current;
+    if (!octopus || !octopusReadyRef.current) return;
+    const now = performance.now();
+    if (!isPlaying || now - lastOctopusTimeSyncRef.current >= 90) {
+      lastOctopusTimeSyncRef.current = now;
+      octopus.setCurrentTime(currentTimeMs / 1000);
+    }
+  }, [currentTimeMs, isPlaying]);
 
   // Render monochrome broadcast reference test pattern when using built-in demo clip
   useEffect(() => {
@@ -128,24 +402,42 @@ export function VideoMonitorPane({
     ctx.fillText('DEMO BROADCAST MONITOR · 24.00 FPS', w / 2, h / 2 + 34);
   }, [currentTimeMs, durationMs, mediaUrl]);
 
-  const frameStepMs = 1000 / 24;
+  const frameStepMs = 1000 / safeFps;
 
   return (
-    <div className="flex flex-col h-full bg-[#0D0D10] border border-[#27272A] min-h-0">
-      <div className="flex items-center justify-between gap-4 px-3 py-2 border-b border-[#27272A] bg-[#121216]">
+    <div className="flex flex-col h-full bg-[var(--bg-panel)] border border-[var(--border-hairline)] min-h-0">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
         <div className="flex items-center gap-2 min-w-0">
-          <Film className="w-3.5 h-3.5 text-[#A1A1AA] shrink-0" />
-          <span className="text-xs font-medium text-[#FAFAFA] whitespace-nowrap">
+          <Film className="w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0" />
+          <span className="text-xs font-medium text-[var(--ink-primary)] whitespace-nowrap">
             Video Preview
           </span>
-          <span className="text-xs text-[#71717A] truncate">· {mediaName}</span>
+          <span className="text-xs text-[var(--ink-muted)] truncate" title={mediaName}>
+            · {mediaName}
+          </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onToggleFfmpegLogs && (
+            <button
+              type="button"
+              onClick={onToggleFfmpegLogs}
+              aria-pressed={showFfmpegLogs}
+              title="Toggle FFmpeg CLI execution console log panel"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono border transition-colors whitespace-nowrap shrink-0 ${
+                showFfmpegLogs
+                  ? 'bg-[var(--accent-action)] text-[var(--accent-action-fg)] border-[var(--border-strong)]'
+                  : 'text-[var(--ink-secondary)] border-[var(--border-hairline)] bg-[var(--bg-editor)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <TerminalSquare className="w-3 h-3" />
+              <span>FFmpeg Log{ffmpegLogCount > 0 ? ` (${ffmpegLogCount})` : ''}</span>
+            </button>
+          )}
           <input
             ref={fileInputRef}
             type="file"
-            accept="video/*,audio/*,.mkv,.avi,.ts,.flac,.opus"
+            accept="video/*,audio/*,.mkv,.avi,.ts,.flv,.wmv,.flac,.opus"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -157,7 +449,7 @@ export function VideoMonitorPane({
             <button
               type="button"
               onClick={onResetDemoMedia}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs text-[#D4D4D8] border border-[#27272A] hover:bg-[#18181B] transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs text-[var(--ink-primary)] border border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap shrink-0"
               title="Switch back to built-in demo clip"
             >
               <RotateCcw className="w-3 h-3" />
@@ -167,7 +459,7 @@ export function VideoMonitorPane({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium bg-[#FAFAFA] text-[#09090B] hover:bg-[#E4E4E7] transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium bg-[var(--accent-action)] text-[var(--accent-action-fg)] hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
           >
             <Upload className="w-3 h-3" />
             Load Media
@@ -176,215 +468,335 @@ export function VideoMonitorPane({
       </div>
 
       {/* Stage */}
-      <div className="relative flex-1 min-h-[210px] bg-[#050507] flex items-center justify-center overflow-hidden">
+      <div
+        ref={stageRef}
+        className="relative flex-1 min-h-[210px] bg-[#050507] flex items-center justify-center overflow-hidden"
+      >
         {mediaUrl ? (
           <video
             ref={videoRef}
             src={mediaUrl}
             playsInline
-            onError={() => onMediaError?.()}
+            onLoadedMetadata={() => syncOverlayBounds()}
+            onError={(e) => {
+              const mediaErr = e.currentTarget.error;
+              const codeMap: Record<number, string> = {
+                1: 'MEDIA_ERR_ABORTED',
+                2: 'MEDIA_ERR_NETWORK',
+                3: 'MEDIA_ERR_DECODE (unsupported codec or pixel format)',
+                4: 'MEDIA_ERR_SRC_NOT_SUPPORTED (container/codec rejected by browser)',
+              };
+              const desc = mediaErr
+                ? codeMap[mediaErr.code] || `MediaError #${mediaErr.code}`
+                : 'HTML5 video playback error';
+              onMediaError?.({
+                code: mediaErr?.code,
+                message: mediaErr?.message ? `${desc}: ${mediaErr.message}` : desc,
+              });
+            }}
             className="w-full h-full max-h-full object-contain"
           />
         ) : (
           <canvas
             ref={demoCanvasRef}
             width={640}
-            height={320}
+            height={360}
             className="w-full h-full max-h-full object-contain"
           />
         )}
 
-        {/* Live ASS + Karaoke Syllable Wipe Overlay */}
-        <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-4">
-          {/* Top-aligned lines (Layer 1 / RomajiTop / \pos top) */}
-          <div className="flex flex-col items-center gap-1 min-h-[28px]">
-            {activeLines
-              .filter((l) => l.layer > 0 || l.text.includes('\\pos('))
-              .map((line) => (
-                <div
-                  key={line.id}
-                  className="px-2.5 py-0.5 bg-[#09090B]/80 border border-[#27272A]/80 font-mono text-xs tracking-wider text-[#E4E4E7]"
-                >
-                  {stripAssTags(line.text)}
-                </div>
-              ))}
-          </div>
-
-          {/* Bottom-aligned Karaoke Lead Lines */}
-          <div className="flex flex-col items-center gap-1.5 pb-2">
-            {activeLines
-              .filter((l) => l.layer === 0 && !l.text.includes('\\pos('))
-              .map((line) => {
-                const tokens = parseKaraokeTokens(line.text);
-                const elapsedInLine = Math.max(0, currentTimeMs - line.startMs);
-                const matchedStyle = styles.find((s) => s.name === line.style) ?? styles[0];
-                const primaryCss = matchedStyle
-                  ? assHexToRgba(matchedStyle.primaryColour).cssRgba
-                  : '#FAFAFA';
-                const secondaryCss = matchedStyle
-                  ? assHexToRgba(matchedStyle.secondaryColour).cssRgba
-                  : '#52525B';
-                const outlineCss = matchedStyle
-                  ? assHexToRgba(matchedStyle.outlineColour).cssRgba
-                  : '#09090B';
-
-                return (
-                  <div
-                    key={line.id}
-                    className="px-3 py-1 bg-[#09090B]/85 text-center leading-snug"
-                    style={{
-                      fontFamily: matchedStyle?.fontname,
-                      fontSize: matchedStyle
-                        ? `${Math.min(28, Math.max(14, Math.round(matchedStyle.fontsize * 0.34)))}px`
-                        : '18px',
-                      fontWeight: matchedStyle?.bold === false ? 400 : 600,
-                      fontStyle: matchedStyle?.italic ? 'italic' : 'normal',
-                      textShadow: `0 1px 2px ${outlineCss}`,
-                    }}
-                  >
-                    {tokens.length > 0 ? (
-                      tokens.map((tok) => {
-                        let fillPct = 0;
-                        if (tok.durationMs <= 0) {
-                          fillPct = 100;
-                        } else if (elapsedInLine >= tok.endOffsetMs) {
-                          fillPct = 100;
-                        } else if (elapsedInLine > tok.startOffsetMs) {
-                          fillPct =
-                            ((elapsedInLine - tok.startOffsetMs) / tok.durationMs) * 100;
-                        }
-
-                        const isActiveNow =
-                          tok.durationMs > 0 &&
-                          elapsedInLine >= tok.startOffsetMs &&
-                          elapsedInLine < tok.endOffsetMs;
-
-                        return (
-                          <span
-                            key={tok.index}
-                            className={`relative inline-block whitespace-pre ${
-                              isActiveNow && tok.tagType === 'ko'
-                                ? 'underline decoration-[#FAFAFA] decoration-2 underline-offset-4'
-                                : ''
-                            }`}
-                          >
-                            <span style={{ color: secondaryCss }}>{tok.text}</span>
-                            <span
-                              className="absolute left-0 top-0 overflow-hidden whitespace-pre"
-                              style={{
-                                width: `${Math.min(100, Math.max(0, fillPct))}%`,
-                                color: primaryCss,
-                              }}
-                            >
-                              {tok.text}
-                            </span>
-                          </span>
-                        );
-                      })
-                    ) : (
-                      <span style={{ color: primaryCss }}>{stripAssTags(line.text)}</span>
-                    )}
-                  </div>
-                );
-              })}
-          </div>
-        </div>
-      </div>
-
-      {/* Transport & Time Seeker */}
-      <div className="flex flex-wrap items-center gap-2 px-3 py-2 border-t border-[#27272A] bg-[#121216]">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => onSeek(Math.max(0, currentTimeMs - frameStepMs))}
-            aria-label="Step backward one frame"
-            className="p-1.5 text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-[#18181B] border border-[#27272A] transition-colors"
-          >
-            <SkipBack className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={onTogglePlay}
-            aria-label={isPlaying ? 'Pause' : 'Play'}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#FAFAFA] text-[#09090B] hover:bg-[#E4E4E7] transition-colors whitespace-nowrap"
-          >
-            {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-            {isPlaying ? 'Pause' : 'Play'}
-          </button>
-          <button
-            type="button"
-            onClick={() => onSeek(Math.min(durationMs, currentTimeMs + frameStepMs))}
-            aria-label="Step forward one frame"
-            className="p-1.5 text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-[#18181B] border border-[#27272A] transition-colors"
-          >
-            <SkipForward className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={onPrevLine}
-            disabled={!hasLines}
-            title="Select previous subtitle line and seek to its start"
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-[#D4D4D8] border border-[#27272A] hover:bg-[#18181B] hover:text-[#FAFAFA] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" />
-            Prev line
-          </button>
-          <button
-            type="button"
-            onClick={onPlayCurrentLine}
-            disabled={!hasLines}
-            title="Play selected subtitle line and pause at its end"
-            className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
-              isPlayingLine
-                ? 'bg-[#FAFAFA] text-[#09090B] border-[#FAFAFA]'
-                : 'text-[#FAFAFA] border-[#27272A] bg-[#09090B] hover:bg-[#18181B]'
-            }`}
-          >
-            <Play className="w-3 h-3" />
-            Play current line
-          </button>
-          <button
-            type="button"
-            onClick={onNextLine}
-            disabled={!hasLines}
-            title="Select next subtitle line and seek to its start"
-            className="inline-flex items-center gap-1 px-2 py-1 text-xs text-[#D4D4D8] border border-[#27272A] hover:bg-[#18181B] hover:text-[#FAFAFA] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
-          >
-            Next line
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <input
-          type="range"
-          min={0}
-          max={Math.max(100, durationMs)}
-          step={10}
-          value={Math.min(durationMs, currentTimeMs)}
-          onChange={(e) => onSeek(Number(e.target.value))}
-          aria-label="Video time seeker"
-          className="flex-1 min-w-[120px] accent-[#FAFAFA] cursor-pointer h-1.5 bg-[#27272A]"
+        {/* SubtitlesOctopus (libass WASM) transparent rendering canvas */}
+        <canvas
+          ref={assCanvasRef}
+          aria-hidden="true"
+          className={`pointer-events-none absolute z-[2] ${octopusMode === 'fallback' ? 'hidden' : ''}`}
+          style={{
+            left: `${overlayBox.left}px`,
+            top: `${overlayBox.top}px`,
+            width: `${overlayBox.width}px`,
+            height: `${overlayBox.height}px`,
+          }}
         />
 
-        <div className="flex items-center gap-2 shrink-0">
-          <select
-            value={playbackRate}
-            onChange={(e) => onRateChange(Number(e.target.value))}
-            aria-label="Playback speed"
-            className="bg-[#09090B] border border-[#27272A] px-1.5 py-1 text-xs font-mono text-[#D4D4D8] tabular-nums"
-          >
-            <option value={0.5}>0.5x</option>
-            <option value={1}>1.0x</option>
-            <option value={1.5}>1.5x</option>
-          </select>
+        {(mediaError || isTranscoding) && (
+          <div className="absolute inset-0 bg-[#09090B]/90 backdrop-blur-[2px] flex items-center justify-center p-4 z-10">
+            <div className="max-w-md w-full border border-[#27272A] bg-[#111216] p-4 space-y-3 text-[#FAFAFA]">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-[#E03131] shrink-0 mt-0.5" />
+                <div className="space-y-1 min-w-0">
+                  <div className="text-xs font-semibold tracking-tight">
+                    {isTranscoding ? 'Transcoding compatibility proxy...' : mediaError?.title}
+                  </div>
+                  <p className="text-[11px] font-mono text-[#A1A1AA] break-words">
+                    {isTranscoding
+                      ? 'Converting stream to browser-safe H.264 (yuv420p) + AAC via FFmpeg...'
+                      : mediaError?.detail}
+                  </p>
+                </div>
+              </div>
+              {!isTranscoding && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {mediaError?.canFallback && onTranscodeFallback && (
+                    <button
+                      type="button"
+                      onClick={onTranscodeFallback}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#FAFAFA] text-[#09090B] hover:opacity-90 transition-opacity whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Transcode Fallback (H.264 / AAC)
+                    </button>
+                  )}
+                  {onToggleFfmpegLogs && !showFfmpegLogs && (
+                    <button
+                      type="button"
+                      onClick={onToggleFfmpegLogs}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#27272A] bg-[#18181B] text-[#E4E4E7] hover:bg-[#27272A] transition-colors whitespace-nowrap"
+                    >
+                      <TerminalSquare className="w-3.5 h-3.5" />
+                      View FFmpeg Log
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
-          <span className="font-mono text-xs text-[#FAFAFA] tabular-nums whitespace-nowrap">
-            {formatMsToBroadcastTimecode(currentTimeMs)} /{' '}
-            <span className="text-[#71717A]">{formatMsToBroadcastTimecode(durationMs)}</span>
-          </span>
+        {/* Fallback DOM subtitle overlay only if WASM SubtitlesOctopus fails to initialize */}
+        {octopusMode === 'fallback' && (
+          <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-4 z-[3]">
+            <div className="flex flex-col items-center gap-1 min-h-[28px]">
+              {activeLines
+                .filter((l) => l.layer > 0 || l.text.includes('\\pos('))
+                .map((line) => (
+                  <div
+                    key={line.id}
+                    className="px-2.5 py-0.5 bg-[#09090B]/80 border border-[#27272A]/80 font-mono text-xs tracking-wider text-[#E4E4E7]"
+                  >
+                    {stripAssTags(line.text)}
+                  </div>
+                ))}
+            </div>
+
+            <div className="flex flex-col items-center gap-1.5 pb-2">
+              {activeLines
+                .filter((l) => l.layer === 0 && !l.text.includes('\\pos('))
+                .map((line) => {
+                  const tokens = parseKaraokeTokens(line.text);
+                  const elapsedInLine = Math.max(0, currentTimeMs - line.startMs);
+                  const matchedStyle = styles.find((s) => s.name === line.style) ?? styles[0];
+                  const primaryCss = matchedStyle
+                    ? assHexToRgba(matchedStyle.primaryColour).cssRgba
+                    : '#FAFAFA';
+                  const secondaryCss = matchedStyle
+                    ? assHexToRgba(matchedStyle.secondaryColour).cssRgba
+                    : '#52525B';
+                  const outlineCss = matchedStyle
+                    ? assHexToRgba(matchedStyle.outlineColour).cssRgba
+                    : '#09090B';
+
+                  return (
+                    <div
+                      key={line.id}
+                      className="px-3 py-1 bg-[#09090B]/85 text-center leading-snug"
+                      style={{
+                        fontFamily: matchedStyle?.fontname,
+                        fontSize: matchedStyle
+                          ? `${Math.min(28, Math.max(14, Math.round(matchedStyle.fontsize * 0.34)))}px`
+                          : '18px',
+                        fontWeight: matchedStyle?.bold === false ? 400 : 600,
+                        fontStyle: matchedStyle?.italic ? 'italic' : 'normal',
+                        textShadow: `0 1px 2px ${outlineCss}`,
+                      }}
+                    >
+                      {tokens.length > 0 ? (
+                        tokens.map((tok) => {
+                          let fillPct = 0;
+                          if (tok.durationMs <= 0) {
+                            fillPct = 100;
+                          } else if (elapsedInLine >= tok.endOffsetMs) {
+                            fillPct = 100;
+                          } else if (elapsedInLine > tok.startOffsetMs) {
+                            fillPct =
+                              ((elapsedInLine - tok.startOffsetMs) / tok.durationMs) * 100;
+                          }
+
+                          const isActiveNow =
+                            tok.durationMs > 0 &&
+                            elapsedInLine >= tok.startOffsetMs &&
+                            elapsedInLine < tok.endOffsetMs;
+
+                          return (
+                            <span
+                              key={tok.index}
+                              className={`relative inline-block whitespace-pre ${
+                                isActiveNow && tok.tagType === 'ko'
+                                  ? 'underline decoration-[#FAFAFA] decoration-2 underline-offset-4'
+                                  : ''
+                              }`}
+                            >
+                              <span style={{ color: secondaryCss }}>{tok.text}</span>
+                              <span
+                                className="absolute left-0 top-0 overflow-hidden whitespace-pre"
+                                style={{
+                                  width: `${Math.min(100, Math.max(0, fillPct))}%`,
+                                  color: primaryCss,
+                                }}
+                              >
+                                {tok.text}
+                              </span>
+                            </span>
+                          );
+                        })
+                      ) : (
+                        <span style={{ color: primaryCss }}>{stripAssTags(line.text)}</span>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Transport: Dedicated Top Seekbar Row + Controls Below */}
+      <div className="flex flex-col gap-2 px-3 py-2 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
+        {/* Row 1: Dedicated Full-Width Video Seekbar */}
+        <div className="flex items-center gap-2 w-full">
+          <input
+            type="range"
+            min={0}
+            max={Math.max(100, durationMs)}
+            step={10}
+            value={Math.min(durationMs, currentTimeMs)}
+            onChange={(e) => onSeek(Number(e.target.value))}
+            aria-label="Video time seeker"
+            className="w-full accent-[var(--accent-action)] cursor-pointer h-1.5 bg-[var(--border-hairline)]"
+          />
+        </div>
+
+        {/* Row 2: Transport Buttons, Frame Jump Input & Timecode */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onSeek(Math.max(0, currentTimeMs - frameStepMs))}
+                aria-label="Step backward one frame"
+                title="Step backward one frame"
+                className="p-1.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] transition-colors"
+              >
+                <SkipBack className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={onTogglePlay}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[var(--accent-action)] text-[var(--accent-action-fg)] hover:opacity-90 transition-opacity whitespace-nowrap"
+              >
+                {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                {isPlaying ? 'Pause' : 'Play'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onSeek(Math.min(durationMs, currentTimeMs + frameStepMs))}
+                aria-label="Step forward one frame"
+                title="Step forward one frame"
+                className="p-1.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] transition-colors"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onPrevLine}
+                disabled={!hasLines}
+                aria-label="Previous subtitle line"
+                title="Select previous subtitle line and seek to its start"
+                className="inline-flex items-center justify-center px-1.5 h-7 text-[var(--ink-secondary)] border border-[var(--border-hairline)] bg-[var(--bg-editor)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40 transition-colors shrink-0"
+              >
+                <ChevronLeft className="w-3.5 h-3.5 -mr-1" />
+                <Pause className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={onPlayCurrentLine}
+                disabled={!hasLines}
+                aria-label="Play current subtitle line"
+                title="Play selected subtitle line and pause at its end"
+                className={`inline-flex items-center justify-center px-2 h-7 border transition-colors shrink-0 disabled:opacity-40 ${
+                  isPlayingLine
+                    ? 'bg-[var(--accent-action)] text-[var(--accent-action-fg)] border-[var(--border-strong)]'
+                    : 'text-[var(--ink-primary)] border-[var(--border-hairline)] bg-[var(--bg-editor)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <CirclePlay className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onNextLine}
+                disabled={!hasLines}
+                aria-label="Next subtitle line"
+                title="Select next subtitle line and seek to its start"
+                className="inline-flex items-center justify-center px-1.5 h-7 text-[var(--ink-secondary)] border border-[var(--border-hairline)] bg-[var(--bg-editor)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40 transition-colors shrink-0"
+              >
+                <Pause className="w-3 h-3" />
+                <ChevronRight className="w-3.5 h-3.5 -ml-1" />
+              </button>
+            </div>
+
+            <label className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--ink-secondary)]">
+              <span>Frame</span>
+              <input
+                type="number"
+                min={0}
+                max={maxFrame}
+                value={editingFrame ? frameDraft : String(currentFrame)}
+                onFocus={() => {
+                  setEditingFrame(true);
+                  setFrameDraft(String(currentFrame));
+                }}
+                onChange={(e) => setFrameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitFrameJump(frameDraft);
+                    (e.currentTarget as HTMLInputElement).blur();
+                  } else if (e.key === 'Escape') {
+                    setEditingFrame(false);
+                    (e.currentTarget as HTMLInputElement).blur();
+                  }
+                }}
+                onBlur={() => {
+                  if (editingFrame) commitFrameJump(frameDraft);
+                }}
+                aria-label="Jump to frame number"
+                title={`Jump to frame number (${safeFps} fps)`}
+                className="w-20 h-7 px-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] tabular-nums focus:outline-none focus:border-[var(--accent-focus)]"
+              />
+            </label>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <select
+              value={playbackRate}
+              onChange={(e) => onRateChange(Number(e.target.value))}
+              aria-label="Playback speed"
+              className="bg-[var(--bg-editor)] border border-[var(--border-hairline)] px-1.5 py-1 text-xs font-mono text-[var(--ink-primary)] tabular-nums"
+            >
+              <option value={0.5}>0.5x</option>
+              <option value={1}>1.0x</option>
+              <option value={1.5}>1.5x</option>
+            </select>
+
+            <span className="font-mono text-xs text-[var(--ink-primary)] tabular-nums whitespace-nowrap">
+              {formatMsToBroadcastTimecode(currentTimeMs)} /{' '}
+              <span className="text-[var(--ink-muted)]">{formatMsToBroadcastTimecode(durationMs)}</span>
+              <span className="text-[var(--ink-muted)] ml-1.5">· {safeFps}fps</span>
+            </span>
+          </div>
         </div>
       </div>
     </div>

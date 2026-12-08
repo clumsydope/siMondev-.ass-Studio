@@ -516,12 +516,36 @@ export class FfmpegCancelledError extends Error {
   }
 }
 
+export class FfmpegMuxFallbackError extends Error {
+  constructor(
+    message: string,
+    public readonly codecSummary: string
+  ) {
+    super(message);
+    this.name = 'FfmpegMuxFallbackError';
+  }
+}
+
+export interface FfmpegLogEntry {
+  timestamp: string;
+  stage: string;
+  command?: string;
+  detail: string;
+  level: 'info' | 'warn' | 'error';
+}
+
 export interface MediaInspection {
   durationSec: number;
   width: number;
   height: number;
+  fps: number;
+  videoCodec: string;
+  pixFmt: string;
+  audioCodec: string;
+  mode: 'copy' | 'transcode';
   playableUri: string;
   waveformPeaks: number[];
+  logs: FfmpegLogEntry[];
 }
 
 export interface ResolvedFfmpegBinaries {
@@ -533,15 +557,74 @@ export interface ResolvedFfmpegBinaries {
 export class FfmpegMediaService implements vscode.Disposable {
   private readonly cacheDir: string;
   private readonly binDir: string;
+  private readonly outputChannel: vscode.OutputChannel;
   private streamServer: http.Server | null = null;
   private streamPort = 0;
   private readonly streamTokens = new Map<string, string>();
+  private lastLogs: FfmpegLogEntry[] = [];
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.cacheDir = path.join(context.globalStorageUri.fsPath, 'media-cache');
     this.binDir = path.join(context.globalStorageUri.fsPath, 'bin');
+    this.outputChannel = vscode.window.createOutputChannel('.ASS Karaoke Studio — FFmpeg');
     fs.mkdirSync(this.cacheDir, { recursive: true });
     fs.mkdirSync(this.binDir, { recursive: true });
+  }
+
+  public getLastLogs(): FfmpegLogEntry[] {
+    return [...this.lastLogs];
+  }
+
+  private formatCli(cmd: string, args: string[]): string {
+    const escaped = [cmd, ...args].map((a) => (/\\s|["']/.test(a) ? \`"\${a.replace(/"/g, '\\\\"')}"\` : a));
+    return escaped.join(' ');
+  }
+
+  private pushLog(
+    logs: FfmpegLogEntry[],
+    stage: string,
+    detail: string,
+    command?: string,
+    level: 'info' | 'warn' | 'error' = 'info'
+  ): void {
+    const entry: FfmpegLogEntry = {
+      timestamp: new Date().toISOString().slice(11, 23),
+      stage,
+      detail,
+      ...(command ? { command } : {}),
+      level,
+    };
+    logs.push(entry);
+    this.lastLogs = [...logs];
+    const line = \`[\${entry.timestamp}] [FFmpeg][\${stage}] \${detail}\${command ? \` | CMD: \${command}\` : ''}\`;
+    this.outputChannel.appendLine(line);
+    if (level === 'error') {
+      console.error(line);
+    } else if (level === 'warn') {
+      console.warn(line);
+    } else {
+      console.log(line);
+    }
+  }
+
+  private parseFrameRate(raw?: string): number {
+    if (!raw) return 23.976;
+    const trimmed = String(raw).trim();
+    if (trimmed.includes('/')) {
+      const [numStr, denStr] = trimmed.split('/');
+      const num = Number(numStr);
+      const den = Number(denStr);
+      if (Number.isFinite(num) && Number.isFinite(den) && num > 0 && den > 0) {
+        const val = num / den;
+        if (val >= 1 && val <= 240) return Number(val.toFixed(3));
+      }
+      return 23.976;
+    }
+    const val = Number(trimmed);
+    if (Number.isFinite(val) && val >= 1 && val <= 240) {
+      return Number(val.toFixed(3));
+    }
+    return 23.976;
   }
 
   public dispose(): void {
@@ -550,6 +633,7 @@ export class FfmpegMediaService implements vscode.Disposable {
       this.streamServer = null;
     }
     this.streamTokens.clear();
+    this.outputChannel.dispose();
   }
 
   private getMimeType(filePath: string): string {
@@ -999,24 +1083,30 @@ export class FfmpegMediaService implements vscode.Disposable {
     return null;
   }
 
-  private buildCacheKey(filePath: string, preferFormat: 'mp4' | 'webm'): string {
+  private buildCacheKey(filePath: string, mode: 'copy' | 'transcode'): string {
     const resolved = path.resolve(filePath);
     const stat = fs.statSync(resolved);
     return crypto
       .createHash('sha256')
-      .update(\`\${resolved}:\${stat.size}:\${stat.mtimeMs}:\${preferFormat}\`)
+      .update(\`\${resolved}:\${stat.size}:\${stat.mtimeMs}:\${mode}\`)
       .digest('hex')
       .slice(0, 16);
   }
 
   public async prepareMediaForWebview(
     filePath: string,
-    preferFormat: 'mp4' | 'webm' = 'mp4'
+    mode: 'copy' | 'transcode' = 'copy'
   ): Promise<MediaInspection | null> {
+    const logs: FfmpegLogEntry[] = [];
+    this.lastLogs = logs;
     const bins = await this.ensureBinaries(true);
-    if (!bins) return null;
+    if (!bins) {
+      this.pushLog(logs, 'binaries', 'FFmpeg/FFprobe binaries not available or cancelled.', undefined, 'warn');
+      return null;
+    }
 
     const { ffmpeg, ffprobe } = bins;
+    this.pushLog(logs, 'binaries', \`Resolved FFmpeg (\${bins.source}): \${ffmpeg} | FFprobe: \${ffprobe}\`);
     return vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
@@ -1028,25 +1118,40 @@ export class FfmpegMediaService implements vscode.Disposable {
           throw new FfmpegCancelledError();
         }
         progress.report({ message: 'Probing media streams with ffprobe...' });
-        const probeJson = await this.execProcess(
-          ffprobe,
-          [
-            '-v', 'error',
-            '-print_format', 'json',
-            '-show_format',
-            '-show_streams',
-            filePath,
-          ],
-          token
-        );
+        const probeArgs = [
+          '-v', 'error',
+          '-print_format', 'json',
+          '-show_format',
+          '-show_streams',
+          filePath,
+        ];
+        const probeCmd = this.formatCli(ffprobe, probeArgs);
+        this.pushLog(logs, 'ffprobe', \`Probing \${path.basename(filePath)}\`, probeCmd);
+        let probeJson = '';
+        try {
+          probeJson = await this.execProcess(ffprobe, probeArgs, token);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.pushLog(logs, 'ffprobe', \`Failed: \${msg}\`, probeCmd, 'error');
+          throw err;
+        }
 
         let metadata: {
-          format?: { duration?: string };
-          streams?: Array<{ codec_type?: string; codec_name?: string; pix_fmt?: string; width?: number; height?: number }>;
+          format?: { duration?: string; format_name?: string };
+          streams?: Array<{
+            codec_type?: string;
+            codec_name?: string;
+            pix_fmt?: string;
+            width?: number;
+            height?: number;
+            avg_frame_rate?: string;
+            r_frame_rate?: string;
+          }>;
         };
         try {
           metadata = JSON.parse(probeJson);
         } catch {
+          this.pushLog(logs, 'ffprobe', 'FFprobe returned malformed stream metadata.', probeCmd, 'error');
           throw new Error('FFprobe returned malformed stream metadata.');
         }
 
@@ -1054,24 +1159,35 @@ export class FfmpegMediaService implements vscode.Disposable {
         const durationSec = Number(metadata.format?.duration || 0);
         const videoStream = streams.find((s) => s.codec_type === 'video');
         const audioStream = streams.find((s) => s.codec_type === 'audio');
+        const detectedFps = this.parseFrameRate(videoStream?.avg_frame_rate || videoStream?.r_frame_rate);
+        this.pushLog(
+          logs,
+          'ffprobe',
+          \`Duration \${durationSec.toFixed(2)}s | Video: \${videoStream?.codec_name ?? 'none'} (\${videoStream?.pix_fmt ?? 'n/a'}) @ \${detectedFps}fps | Audio: \${audioStream?.codec_name ?? 'none'}\`
+        );
 
         const ext = path.extname(filePath).toLowerCase();
-        const needsRemux = preferFormat === 'webm' || ext === '.mkv' || ext === '.avi' || ext === '.ts';
+        const needsRemux = mode === 'transcode' || ext === '.mkv' || ext === '.avi' || ext === '.ts';
+        const videoCodec = videoStream?.codec_name ?? 'none';
+        const pixFmt = videoStream?.pix_fmt ?? 'n/a';
+        const audioCodec = audioStream?.codec_name ?? 'none';
+        const codecSummary = \`Streams: \${videoCodec} (\${pixFmt}) / \${audioCodec}\`;
         let playablePath = filePath;
 
         if (needsRemux) {
-          const hash = this.buildCacheKey(filePath, preferFormat);
-          const targetExt = preferFormat === 'webm' ? 'webm' : 'mp4';
-          const targetFile = path.join(this.cacheDir, \`\${hash}.\${targetExt}\`);
-          const tmpFile = path.join(this.cacheDir, \`\${hash}.tmp.\${targetExt}\`);
+          const hash = this.buildCacheKey(filePath, mode);
+          const targetFile = path.join(this.cacheDir, \`\${hash}-\${mode}.mp4\`);
+          const tmpFile = path.join(this.cacheDir, \`\${hash}-\${mode}.tmp.mp4\`);
 
           const hasValidCache = fs.existsSync(targetFile) && fs.statSync(targetFile).size > 0;
-          if (!hasValidCache) {
+          if (hasValidCache) {
+            this.pushLog(logs, 'remux', \`Using cached \${mode} MP4 artifact: \${targetFile}\`);
+          } else {
             progress.report({
               message:
-                preferFormat === 'webm'
-                  ? 'Transcoding WebM compatibility fallback...'
-                  : 'Remuxing MKV container & normalizing audio...',
+                mode === 'transcode'
+                  ? 'Transcoding compatibility H.264 / AAC proxy...'
+                  : 'Remuxing MKV container via untouched stream copy...',
             });
             const args: string[] = [
               '-y', '-nostats', '-loglevel', 'error',
@@ -1081,27 +1197,21 @@ export class FfmpegMediaService implements vscode.Disposable {
               '-sn', '-dn',
             ];
 
-            if (preferFormat === 'webm') {
+            if (mode === 'copy') {
               if (videoStream) {
-                args.push('-c:v', 'libvpx', '-crf', '24', '-b:v', '2M', '-deadline', 'realtime');
+                args.push('-c:v', 'copy');
               } else {
                 args.push('-vn');
               }
               if (audioStream) {
-                args.push('-c:a', 'libvorbis', '-ac', '2', '-q:a', '4');
+                args.push('-c:a', 'copy');
               } else {
                 args.push('-an');
               }
+              args.push('-movflags', '+faststart');
             } else {
               if (videoStream) {
-                const canCopyH264 =
-                  videoStream.codec_name === 'h264' &&
-                  (videoStream.pix_fmt === 'yuv420p' || videoStream.pix_fmt === 'yuvj420p');
-                if (canCopyH264) {
-                  args.push('-c:v', 'copy');
-                } else {
-                  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p');
-                }
+                args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p');
               } else {
                 args.push('-vn');
               }
@@ -1114,17 +1224,25 @@ export class FfmpegMediaService implements vscode.Disposable {
             }
 
             args.push(tmpFile);
+            const remuxCmd = this.formatCli(ffmpeg, args);
+            this.pushLog(logs, 'remux', \`Preparing MP4 (\${mode})\`, remuxCmd);
             try {
               await this.execProcess(ffmpeg, args, token);
               if (!fs.existsSync(tmpFile) || fs.statSync(tmpFile).size === 0) {
                 throw new Error('FFmpeg produced an empty output container.');
               }
               fs.renameSync(tmpFile, targetFile);
+              this.pushLog(logs, 'remux', \`Output ready (\${fs.statSync(targetFile).size} bytes)\`);
             } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              this.pushLog(logs, 'remux', \`Failed: \${msg}\`, remuxCmd, 'error');
               try {
                 if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
               } catch {
                 // ignore cleanup failure
+              }
+              if (mode === 'copy') {
+                throw new FfmpegMuxFallbackError(msg, codecSummary);
               }
               throw err;
             }
@@ -1133,19 +1251,47 @@ export class FfmpegMediaService implements vscode.Disposable {
         }
 
         progress.report({ message: 'Extracting 8 kHz mono PCM waveform...' });
-        const waveformPeaks = await this.extractPcmPeaks(
-          ffmpeg,
-          filePath,
-          Boolean(audioStream),
-          600,
-          token
-        );
+        const pcmArgs = [
+          '-nostats',
+          '-loglevel', 'error',
+          '-i', filePath,
+          '-map', '0:a:0?',
+          '-vn', '-sn', '-dn',
+          '-ac', '1',
+          '-ar', '8000',
+          '-f', 's16le',
+          'pipe:1',
+        ];
+        const pcmCmd = this.formatCli(ffmpeg, pcmArgs);
+        this.pushLog(logs, 'waveform', audioStream ? 'Extracting 8 kHz mono PCM waveform' : 'No audio stream detected; zeroing waveform', audioStream ? pcmCmd : undefined);
+        let waveformPeaks: number[] = [];
+        try {
+          waveformPeaks = await this.extractPcmPeaks(
+            ffmpeg,
+            filePath,
+            Boolean(audioStream),
+            600,
+            token
+          );
+          this.pushLog(logs, 'waveform', \`Extracted \${waveformPeaks.length} waveform buckets\`);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.pushLog(logs, 'waveform', \`Failed: \${msg}\`, pcmCmd, 'error');
+          throw err;
+        }
+
         return {
           durationSec,
           width: Number(videoStream?.width || ${cfg.defaultRes.split('x')[0]}),
           height: Number(videoStream?.height || ${cfg.defaultRes.split('x')[1]}),
+          fps: detectedFps,
+          videoCodec,
+          pixFmt,
+          audioCodec,
+          mode,
           playableUri: playablePath,
           waveformPeaks,
+          logs,
         };
       }
     );
@@ -1275,7 +1421,7 @@ export class FfmpegMediaService implements vscode.Disposable {
   const editorProviderTs = `import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
-import { FfmpegCancelledError, FfmpegMediaService } from './ffmpegService';
+import { FfmpegCancelledError, FfmpegMediaService, FfmpegMuxFallbackError } from './ffmpegService';
 import { EditorContextStore, detectSubtitleFormat } from './editorContextStore';
 
 const PRESET_LIBRARY_KEY = 'assStudio.presetStyles';
@@ -1442,9 +1588,8 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
     });
 
     let lastMediaPath: string | null = null;
-    let fallbackAttempted = false;
 
-    const loadMediaIntoWebview = async (filePath: string, preferFormat: 'mp4' | 'webm') => {
+    const loadMediaIntoWebview = async (filePath: string, mode: 'copy' | 'transcode') => {
       const mediaDirUri = vscode.Uri.file(path.dirname(filePath));
       const existingRoots = webviewPanel.webview.options.localResourceRoots ?? [];
       if (!existingRoots.some((r) => r.fsPath.toLowerCase() === mediaDirUri.fsPath.toLowerCase())) {
@@ -1453,15 +1598,30 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
           localResourceRoots: [...existingRoots, mediaDirUri],
         };
       }
-      const info = await this.mediaService.prepareMediaForWebview(filePath, preferFormat);
-      if (!info) return;
+      const info = await this.mediaService.prepareMediaForWebview(filePath, mode);
+      if (!info) {
+        webviewPanel.webview.postMessage({
+          type: 'ffmpegLogs',
+          entries: this.mediaService.getLastLogs(),
+        });
+        return;
+      }
       const streamUri = await this.mediaService.getStreamUri(info.playableUri);
+      webviewPanel.webview.postMessage({
+        type: 'ffmpegLogs',
+        entries: info.logs,
+      });
       webviewPanel.webview.postMessage({
         type: 'mediaLoaded',
         mediaUri: streamUri,
         fileName: path.basename(filePath),
         waveformPeaks: info.waveformPeaks,
         durationSec: info.durationSec,
+        fps: info.fps,
+        videoCodec: info.videoCodec,
+        pixFmt: info.pixFmt,
+        audioCodec: info.audioCodec,
+        mode: info.mode,
       });
     };
 
@@ -1581,30 +1741,58 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
         });
         if (picked?.[0]) {
           lastMediaPath = picked[0].fsPath;
-          fallbackAttempted = false;
           try {
-            await loadMediaIntoWebview(lastMediaPath, 'mp4');
+            await loadMediaIntoWebview(lastMediaPath, 'copy');
           } catch (err) {
+            webviewPanel.webview.postMessage({
+              type: 'ffmpegLogs',
+              entries: this.mediaService.getLastLogs(),
+            });
             if (err instanceof FfmpegCancelledError) {
               vscode.window.showInformationMessage('Media preparation cancelled.');
+            } else if (err instanceof FfmpegMuxFallbackError) {
+              webviewPanel.webview.postMessage({
+                type: 'mediaError',
+                title: 'Untouched stream copy could not mux into MP4',
+                detail: \`\${err.codecSummary}. \${err.message}\`,
+                canFallback: true,
+              });
             } else {
-              vscode.window.showErrorMessage(
-                \`Could not load media: \${err instanceof Error ? err.message : String(err)}\`
-              );
+              const msgText = err instanceof Error ? err.message : String(err);
+              webviewPanel.webview.postMessage({
+                type: 'mediaError',
+                title: 'Media preparation failed',
+                detail: msgText,
+                canFallback: Boolean(lastMediaPath),
+              });
+              vscode.window.showErrorMessage(\`Could not load media: \${msgText}\`);
             }
           }
         }
-      } else if (msg.type === 'requestWebmFallback' && lastMediaPath && !fallbackAttempted) {
-        fallbackAttempted = true;
+      } else if (msg.type === 'requestTranscodeFallback' && lastMediaPath) {
         try {
-          await loadMediaIntoWebview(lastMediaPath, 'webm');
+          await loadMediaIntoWebview(lastMediaPath, 'transcode');
         } catch (err) {
+          webviewPanel.webview.postMessage({
+            type: 'ffmpegLogs',
+            entries: this.mediaService.getLastLogs(),
+          });
           if (err instanceof FfmpegCancelledError) {
-            vscode.window.showInformationMessage('WebM fallback cancelled.');
+            webviewPanel.webview.postMessage({
+              type: 'mediaError',
+              title: 'Transcode fallback cancelled',
+              detail: 'Click Transcode Fallback to retry H.264 / AAC conversion.',
+              canFallback: true,
+            });
           } else {
-            vscode.window.showErrorMessage(
-              \`WebM fallback failed: \${err instanceof Error ? err.message : String(err)}\`
-            );
+            const msgText = err instanceof Error ? err.message : String(err);
+            webviewPanel.webview.postMessage({
+              type: 'mediaError',
+              title: 'Transcode fallback failed',
+              detail: msgText,
+              canFallback: false,
+            });
+            vscode.window.showErrorMessage(\`Compatibility transcode failed: \${msgText}\`);
           }
         }
       }
@@ -1628,8 +1816,27 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
     const scriptUri = webview.asWebviewUri(
       vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'main.js')
     );
+    const octopusUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'subtitles-octopus', 'subtitles-octopus.js')
+    );
+    const octopusWorkerUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'subtitles-octopus', 'subtitles-octopus-worker.js')
+    );
+    const octopusBaseUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'subtitles-octopus')
+    );
+    const octopusFontUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'subtitles-octopus', 'fallback.ttf')
+    );
+    const baseStr = octopusBaseUri.toString().endsWith('/')
+      ? octopusBaseUri.toString()
+      : octopusBaseUri.toString() + '/';
     return rawHtml
       .replace('{{STYLE_URI}}', styleUri.toString())
+      .replace('{{OCTOPUS_URI}}', octopusUri.toString())
+      .replace('{{OCTOPUS_WORKER_URI}}', octopusWorkerUri.toString())
+      .replace('{{OCTOPUS_BASE_URI}}', baseStr)
+      .replace('{{OCTOPUS_FONT_URI}}', octopusFontUri.toString())
       .replace('{{MODALS_URI}}', modalsUri.toString())
       .replace('{{SCRIPT_URI}}', scriptUri.toString());
   }
@@ -2031,19 +2238,64 @@ export function registerSubtitleLanguageTools(
     <section class="pane pane-video">
       <header class="pane-header">
         <span>Video Preview <span id="mediaStatus" class="mono"></span></span>
-        <button id="loadMediaBtn" type="button">Load Media</button>
+        <div class="header-actions">
+          <button id="toggleFfmpegLogBtn" type="button" class="btn-secondary compact-btn" title="Toggle FFmpeg CLI execution log">FFmpeg Log (<span id="ffmpegLogCount">0</span>)</button>
+          <button id="loadMediaBtn" type="button">Load Media</button>
+        </div>
       </header>
-      <div class="video-stage">
+      <div id="videoStage" class="video-stage" data-octopus-worker="{{OCTOPUS_WORKER_URI}}" data-octopus-base="{{OCTOPUS_BASE_URI}}" data-octopus-font="{{OCTOPUS_FONT_URI}}">
         <video id="videoEl" playsinline></video>
-        <div id="subtitleOverlay" class="subtitle-overlay"></div>
+        <canvas id="assCanvas" class="ass-canvas" aria-hidden="true"></canvas>
+        <div id="subtitleOverlay" class="subtitle-overlay hidden"></div>
+        <div id="mediaErrorOverlay" class="media-error-overlay hidden">
+          <div class="media-error-card">
+            <div class="media-error-head">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              <div>
+                <div id="mediaErrorTitle" class="media-error-title">Playback decode error</div>
+                <div id="mediaErrorDetail" class="media-error-detail mono"></div>
+              </div>
+            </div>
+            <div class="media-error-actions">
+              <button id="transcodeFallbackBtn" type="button">Transcode Fallback (H.264 / AAC)</button>
+              <button id="errorViewLogBtn" type="button" class="btn-secondary">View FFmpeg Log</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="ffmpegLogPanel" class="ffmpeg-log-panel hidden">
+        <div class="ffmpeg-log-header">
+          <span class="mono">FFmpeg CLI Trace</span>
+          <div class="header-actions">
+            <button id="clearFfmpegLogBtn" type="button" class="btn-secondary compact-btn">Clear</button>
+            <button id="closeFfmpegLogBtn" type="button" class="btn-secondary compact-btn">Close</button>
+          </div>
+        </div>
+        <div id="ffmpegLogEntries" class="ffmpeg-log-entries mono"></div>
       </div>
       <div class="transport">
-        <button id="prevLineBtn" type="button" class="btn-secondary" title="Select previous subtitle line and jump to start">Prev line</button>
-        <button id="playCurrentLineBtn" type="button" class="btn-secondary" title="Play selected subtitle line and pause at end">Play current line</button>
-        <button id="playBtn" type="button">Play</button>
-        <button id="nextLineBtn" type="button" class="btn-secondary" title="Select next subtitle line and jump to start">Next line</button>
-        <input id="seeker" type="range" min="0" max="100" step="0.01" value="0" />
-        <span id="timecode" class="mono">00:00:00.00</span>
+        <div class="transport-seek-row">
+          <input id="seeker" type="range" min="0" max="100" step="0.01" value="0" aria-label="Video timeline seekbar" />
+        </div>
+        <div class="transport-controls-row">
+          <div class="transport-btn-group">
+            <button id="prevLineBtn" type="button" class="btn-secondary icon-btn" title="Select previous subtitle line and jump to start" aria-label="Previous subtitle line">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 3 12 9 6"/><line x1="14" y1="6" x2="14" y2="18"/><line x1="19" y1="6" x2="19" y2="18"/></svg>
+            </button>
+            <button id="playCurrentLineBtn" type="button" class="btn-secondary icon-btn" title="Play selected subtitle line and pause at end" aria-label="Play current subtitle line">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 5a9 9 0 0 0 0 14"/><path d="M17 5a9 9 0 0 1 0 14"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor"/></svg>
+            </button>
+            <button id="playBtn" type="button">Play</button>
+            <button id="nextLineBtn" type="button" class="btn-secondary icon-btn" title="Select next subtitle line and jump to start" aria-label="Next subtitle line">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="6" x2="5" y2="18"/><line x1="10" y1="6" x2="10" y2="18"/><polyline points="15 6 21 12 15 18"/></svg>
+            </button>
+          </div>
+          <div class="transport-meta-group">
+            <label class="frame-jump-label mono" for="frameJumpInput">Frame <input id="frameJumpInput" type="number" min="0" step="1" value="0" aria-label="Jump to frame number" /></label>
+            <span id="timecode" class="mono">00:00:00.00</span>
+            <span id="fpsReadout" class="mono fps-badge">23.976fps</span>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -2310,6 +2562,7 @@ export function registerSubtitleLanguageTools(
     </div>
   </div>
 
+  <script src="{{OCTOPUS_URI}}"></script>
   <script src="{{MODALS_URI}}"></script>
   <script src="{{SCRIPT_URI}}"></script>
 </body>
@@ -2326,6 +2579,26 @@ export function registerSubtitleLanguageTools(
   --btn-group-height: ${safeHeight}px;
   --top-left-pct: 50%;
   --top-row-pct: 48%;
+  --row-odd-bg: var(--vscode-editor-background, #09090b);
+  --row-even-bg: color-mix(in srgb, var(--vscode-editor-foreground, #fafafa) 4%, var(--vscode-editor-background, #09090b));
+  --row-hover-bg: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--vscode-editor-foreground, #fafafa) 8%, var(--vscode-editor-background, #09090b)));
+  --row-selected-bg: var(--vscode-list-activeSelectionBackground, color-mix(in srgb, var(--vscode-editor-foreground, #fafafa) 14%, var(--vscode-editor-background, #09090b)));
+  --row-selected-fg: var(--vscode-list-activeSelectionForeground, var(--vscode-editor-foreground, #fafafa));
+}
+body.vscode-light {
+  --row-odd-bg: var(--vscode-editor-background, #ffffff);
+  --row-even-bg: color-mix(in srgb, var(--vscode-editor-foreground, #111215) 4.5%, var(--vscode-editor-background, #ffffff));
+  --row-hover-bg: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--vscode-editor-foreground, #111215) 8%, var(--vscode-editor-background, #ffffff)));
+  --row-selected-bg: var(--vscode-list-activeSelectionBackground, #dce4f5);
+  --row-selected-fg: var(--vscode-list-activeSelectionForeground, #111215);
+}
+body.vscode-high-contrast {
+  --row-odd-bg: var(--vscode-editor-background, #000000);
+  --row-even-bg: color-mix(in srgb, var(--vscode-editor-foreground, #ffffff) 7%, var(--vscode-editor-background, #000000));
+}
+body.vscode-high-contrast-light {
+  --row-odd-bg: var(--vscode-editor-background, #ffffff);
+  --row-even-bg: color-mix(in srgb, var(--vscode-editor-foreground, #000000) 6%, var(--vscode-editor-background, #ffffff));
 }
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 body { background: var(--vscode-editor-background, #09090b); color: var(--vscode-editor-foreground, #fafafa); font-family: system-ui, sans-serif; height: 100vh; overflow: hidden; }
@@ -2336,7 +2609,6 @@ body { background: var(--vscode-editor-background, #09090b); color: var(--vscode
 .resizer:hover, .resizer.active { background: var(--vscode-sash-hoverBorder, #fafafa); }
 .resizer-col { cursor: col-resize; }
 .resizer-row { grid-column: 1 / -1; cursor: row-resize; }
-button.is-line-playing { background: var(--vscode-button-background, #fafafa); color: var(--vscode-button-foreground, #09090b); border-color: var(--vscode-button-background, #fafafa); font-weight: 600; }
 .pane-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 12px; border-bottom: 1px solid var(--vscode-panel-border, #27272a); font-size: 12px; color: var(--vscode-descriptionForeground, #a1a1aa); }
 .header-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .editor-toolbar-wrap { border-bottom: 1px solid var(--vscode-panel-border, #27272a); background: var(--vscode-editorGroupHeader-tabsBackground, #121216); padding: 4px 8px; flex-shrink: 0; }
@@ -2378,6 +2650,13 @@ button.btn-secondary {
   border: 1px solid var(--vscode-button-border, #27272a);
 }
 button.btn-secondary:hover { background: var(--vscode-button-secondaryHoverBackground, #27272a); }
+button.btn-secondary.is-line-playing,
+button.is-line-playing {
+  background: var(--vscode-button-background, #fafafa);
+  color: var(--vscode-button-foreground, #09090b);
+  border-color: var(--vscode-button-background, #fafafa);
+  font-weight: 600;
+}
 button.icon-btn {
   padding: 4px 6px;
   min-width: 28px;
@@ -2431,13 +2710,35 @@ button.tab-btn.active {
   padding: 2px 6px;
   font-size: 11px;
 }
-.video-stage { position: relative; flex: 1; background: #000; display: flex; align-items: center; justify-content: center; overflow: hidden; }
-.video-stage video { width: 100%; height: 100%; object-fit: contain; }
-.subtitle-overlay { position: absolute; bottom: 12%; width: 100%; text-align: center; font-size: 20px; font-weight: 600; text-shadow: 0 2px 4px #000; pointer-events: none; padding: 0 16px; }
+.video-stage { position: relative; flex: 1; background: #050507; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.video-stage video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.ass-canvas { position: absolute; pointer-events: none; z-index: 2; }
+.ass-canvas.hidden, .subtitle-overlay.hidden { display: none; }
+.media-error-overlay { position: absolute; inset: 0; background: rgba(9, 9, 11, 0.9); display: flex; align-items: center; justify-content: center; padding: 14px; z-index: 6; }
+.media-error-card { max-width: 420px; width: 100%; background: var(--vscode-sideBar-background, #111216); color: var(--vscode-editor-foreground, #fafafa); border: 1px solid var(--vscode-panel-border, #27272a); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.media-error-head { display: flex; align-items: flex-start; gap: 8px; }
+.media-error-head svg { width: 16px; height: 16px; color: #e03131; flex-shrink: 0; margin-top: 2px; }
+.media-error-title { font-size: 12px; font-weight: 600; }
+.media-error-detail { font-size: 10px; color: var(--vscode-descriptionForeground, #a1a1aa); margin-top: 3px; word-break: break-word; }
+.media-error-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.subtitle-overlay { position: absolute; bottom: 12%; width: 100%; text-align: center; font-size: 20px; font-weight: 600; text-shadow: 0 2px 4px #000; pointer-events: none; padding: 0 16px; z-index: 3; }
 .k-done { color: #fafafa; }
 .k-pending { color: #71717a; }
-.transport { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--vscode-panel-border, #27272a); }
-.transport input[type="range"] { flex: 1; min-width: 90px; accent-color: var(--vscode-button-background, #fafafa); }
+.transport { display: flex; flex-direction: column; gap: 6px; padding: 6px 10px; border-top: 1px solid var(--vscode-panel-border, #27272a); }
+.transport-seek-row { display: flex; align-items: center; width: 100%; }
+.transport-seek-row input[type="range"] { width: 100%; margin: 0; accent-color: var(--vscode-button-background, #fafafa); cursor: pointer; }
+.transport-controls-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.transport-btn-group, .transport-meta-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.frame-jump-label { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--vscode-descriptionForeground, #a1a1aa); }
+#frameJumpInput { width: 64px; height: 24px; padding: 2px 6px; font-size: 11px; text-align: right; background: var(--vscode-input-background, #09090b); color: var(--vscode-input-foreground, #fafafa); border: 1px solid var(--vscode-input-border, #27272a); font-variant-numeric: tabular-nums; }
+.fps-badge { font-size: 10px; color: var(--vscode-descriptionForeground, #a1a1aa); border: 1px solid var(--vscode-panel-border, #27272a); padding: 2px 5px; }
+.ffmpeg-log-panel { max-height: 150px; display: flex; flex-direction: column; border-top: 1px solid var(--vscode-panel-border, #27272a); background: var(--vscode-editor-background, #09090b); }
+.ffmpeg-log-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--vscode-panel-border, #27272a); font-size: 11px; color: var(--vscode-descriptionForeground, #a1a1aa); }
+.ffmpeg-log-entries { overflow-y: auto; padding: 6px 10px; font-size: 10px; line-height: 1.45; display: flex; flex-direction: column; gap: 4px; }
+.ffmpeg-log-item { border-left: 2px solid var(--vscode-panel-border, #3f3f46); padding-left: 6px; word-break: break-word; }
+.ffmpeg-log-item.error { border-left-color: #f87171; color: #fca5a5; }
+.ffmpeg-log-item.warn { border-left-color: #fbbf24; }
+.ffmpeg-log-cmd { opacity: 0.8; margin-top: 2px; }
 .mono { font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; }
 #waveformCanvas { width: 100%; height: 100%; display: block; cursor: crosshair; flex: 1; min-height: 0; }
 #waveformCanvas.zoomed { cursor: grab; }
@@ -2449,50 +2750,55 @@ button.tab-btn.active {
 .zoom-readout { min-width: 30px; text-align: center; font-size: 11px; color: #d4d4d8; }
 .table-wrap { flex: 1; min-height: 0; overflow: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
-th, td { padding: 6px 10px; border-bottom: 1px solid #18181b; text-align: left; }
-th { position: sticky; top: 0; background: #121216; color: #a1a1aa; font-weight: 500; z-index: 2; }
+th, td { padding: 6px 10px; border-bottom: 1px solid var(--vscode-panel-border, #27272a); text-align: left; }
+th { position: sticky; top: 0; background: var(--vscode-editorGroupHeader-tabsBackground, #121216); color: var(--vscode-descriptionForeground, #a1a1aa); font-weight: 500; z-index: 2; }
 th.col-actions, td.col-actions { text-align: right; white-space: nowrap; }
 .row-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; }
 button.row-action-btn { padding: 2px 6px; min-width: 24px; height: 22px; font-size: 10px; }
-tr.selected { background: #18181b; }
+#assRows tr:nth-child(odd) { background: var(--row-odd-bg); }
+#assRows tr:nth-child(even) { background: var(--row-even-bg); }
+#assRows tr:hover { background: var(--row-hover-bg); }
+#assRows tr.selected { background: var(--row-selected-bg); color: var(--row-selected-fg); }
 td.mono { white-space: nowrap; }
 .code-view { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--vscode-editor-background, #09090b); }
-.code-view-header { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--vscode-panel-border, #27272a); background: #121216; font-size: 11px; color: #a1a1aa; }
-.code-pre { flex: 1; overflow: auto; padding: 10px 12px; font-size: 11px; line-height: 1.5; color: #e4e4e7; white-space: pre-wrap; word-break: break-word; }
+.code-view-header { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--vscode-panel-border, #27272a); background: var(--vscode-editorGroupHeader-tabsBackground, #121216); font-size: 11px; color: var(--vscode-descriptionForeground, #a1a1aa); }
+.code-pre { flex: 1; overflow: auto; padding: 10px 12px; font-size: 11px; line-height: 1.5; color: var(--vscode-editor-foreground, #e4e4e7); white-space: pre-wrap; word-break: break-word; }
 .empty-cell { text-align: center; padding: 24px 12px; color: #71717a; font-size: 12px; }
 .hidden { display: none !important; }
-.modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.82); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
-.modal-panel { background: #0d0d10; border: 1px solid #27272a; display: flex; flex-direction: column; max-height: 92vh; width: 100%; }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.72); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+.modal-panel { background: var(--vscode-editorWidget-background, #0d0d10); color: var(--vscode-editor-foreground, #fafafa); border: 1px solid var(--vscode-panel-border, #27272a); display: flex; flex-direction: column; max-height: 92vh; width: 100%; }
 .modal-md { max-width: 640px; }
 .modal-lg { max-width: 960px; }
-.modal-header, .modal-footer { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: #121216; border-bottom: 1px solid #27272a; font-size: 12px; font-weight: 600; }
-.modal-footer { border-bottom: none; border-top: 1px solid #27272a; justify-content: flex-end; gap: 8px; }
+.modal-header, .modal-footer { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: var(--vscode-editorGroupHeader-tabsBackground, #121216); border-bottom: 1px solid var(--vscode-panel-border, #27272a); font-size: 12px; font-weight: 600; }
+.modal-footer { border-bottom: none; border-top: 1px solid var(--vscode-panel-border, #27272a); justify-content: flex-end; gap: 8px; }
 .modal-body { padding: 14px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
 .form-grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 .form-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .form-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .col-span-2 { grid-column: span 2; }
-label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #a1a1aa; }
-input[type="text"], input[type="number"], select { background: #09090b; border: 1px solid #27272a; color: #fafafa; padding: 5px 8px; font-size: 11px; }
-.checkbox-row { display: flex; gap: 16px; padding: 6px 0; border-bottom: 1px solid #18181b; }
-.checkbox-row label { flex-direction: row; align-items: center; color: #fafafa; }
+label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--vscode-descriptionForeground, #a1a1aa); }
+input[type="text"], input[type="number"], select { background: var(--vscode-input-background, #09090b); border: 1px solid var(--vscode-input-border, #27272a); color: var(--vscode-input-foreground, #fafafa); padding: 5px 8px; font-size: 11px; }
+.checkbox-row { display: flex; gap: 16px; padding: 6px 0; border-bottom: 1px solid var(--vscode-panel-border, #18181b); }
+.checkbox-row label { flex-direction: row; align-items: center; color: var(--vscode-editor-foreground, #fafafa); }
 .dual-style-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.style-pane { border: 1px solid #27272a; background: #09090b; display: flex; flex-direction: column; }
-.pane-subheader { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; background: #121216; border-bottom: 1px solid #27272a; font-size: 11px; }
+.style-pane { border: 1px solid var(--vscode-panel-border, #27272a); background: var(--vscode-editor-background, #09090b); display: flex; flex-direction: column; }
+.pane-subheader { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; background: var(--vscode-editorGroupHeader-tabsBackground, #121216); border-bottom: 1px solid var(--vscode-panel-border, #27272a); font-size: 11px; color: var(--vscode-editor-foreground, #fafafa); }
 .style-list-row { display: flex; height: 220px; }
 .style-list { flex: 1; overflow: auto; }
-.style-item { width: 100%; text-align: left; background: transparent; color: #fafafa; border-bottom: 1px solid #18181b; padding: 7px 10px; display: flex; align-items: center; gap: 8px; }
-.style-item.active { background: #18181b; }
-.arrange-col { width: 38px; border-left: 1px solid #27272a; background: #121216; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
-.arrange-col button { width: 26px; height: 26px; padding: 0; background: #09090b; color: #fafafa; border: 1px solid #27272a; }
-.style-actions { padding: 8px; border-top: 1px solid #27272a; background: #121216; display: flex; flex-direction: column; gap: 6px; }
+.style-item { width: 100%; text-align: left; background: var(--row-odd-bg, transparent); color: var(--vscode-editor-foreground, #fafafa); border-bottom: 1px solid var(--vscode-panel-border, #18181b); padding: 7px 10px; display: flex; align-items: center; gap: 8px; }
+.style-item:nth-child(even) { background: var(--row-even-bg, rgba(255, 255, 255, 0.03)); }
+.style-item:hover { background: var(--row-hover-bg, #18181b); }
+.style-item.active { background: var(--row-selected-bg, #18181b); color: var(--row-selected-fg, inherit); }
+.arrange-col { width: 38px; border-left: 1px solid var(--vscode-panel-border, #27272a); background: var(--vscode-editorGroupHeader-tabsBackground, #121216); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+.arrange-col button { width: 26px; height: 26px; padding: 0; background: var(--vscode-button-secondaryBackground, #09090b); color: var(--vscode-button-secondaryForeground, #fafafa); border: 1px solid var(--vscode-panel-border, #27272a); }
+.style-actions { padding: 8px; border-top: 1px solid var(--vscode-panel-border, #27272a); background: var(--vscode-editorGroupHeader-tabsBackground, #121216); display: flex; flex-direction: column; gap: 6px; }
 .wide-btn { width: 100%; padding: 6px; font-weight: 600; }
 .four-btns { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .align-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 4px; }
-.align-cell { border: 1px solid #27272a; background: #09090b; padding: 6px; text-align: center; cursor: pointer; font-family: monospace; color: #fafafa; }
-.align-cell.active { background: #fafafa; color: #09090b; font-weight: 700; }
-.color-card { border: 1px solid #27272a; background: #09090b; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
-.preview-box { border: 1px solid #27272a; background: #09090b; }
+.align-cell { border: 1px solid var(--vscode-panel-border, #27272a); background: var(--vscode-editor-background, #09090b); padding: 6px; text-align: center; cursor: pointer; font-family: monospace; color: var(--vscode-editor-foreground, #fafafa); }
+.align-cell.active { background: var(--vscode-button-background, #fafafa); color: var(--vscode-button-foreground, #09090b); font-weight: 700; }
+.color-card { border: 1px solid var(--vscode-panel-border, #27272a); background: var(--vscode-editor-background, #09090b); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.preview-box { border: 1px solid var(--vscode-panel-border, #27272a); background: var(--vscode-editor-background, #09090b); }
 .preview-stage { height: 96px; display: flex; align-items: center; justify-content: center; padding: 12px; background: #050507; overflow: hidden; }
 .preview-stage.checker { background-image: linear-gradient(45deg, #18181b 25%, transparent 25%), linear-gradient(-45deg, #18181b 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #18181b 75%), linear-gradient(-45deg, transparent 75%, #18181b 75%); background-size: 16px 16px; background-position: 0 0, 0 8px, 8px -8px, -8px 0; }`;
 
@@ -2930,7 +3236,9 @@ input[type="text"], input[type="number"], select { background: #09090b; border: 
 
   const webviewJs = `const vscode = acquireVsCodeApi();
 window.vscodeApi = vscode;
+const videoStage = document.getElementById('videoStage');
 const videoEl = document.getElementById('videoEl');
+const assCanvas = document.getElementById('assCanvas');
 const playBtn = document.getElementById('playBtn');
 const seeker = document.getElementById('seeker');
 const timecode = document.getElementById('timecode');
@@ -2956,6 +3264,19 @@ const rowResizer = document.getElementById('rowResizer');
 const prevLineBtn = document.getElementById('prevLineBtn');
 const playCurrentLineBtn = document.getElementById('playCurrentLineBtn');
 const nextLineBtn = document.getElementById('nextLineBtn');
+const frameJumpInput = document.getElementById('frameJumpInput');
+const fpsReadout = document.getElementById('fpsReadout');
+const toggleFfmpegLogBtn = document.getElementById('toggleFfmpegLogBtn');
+const ffmpegLogCount = document.getElementById('ffmpegLogCount');
+const ffmpegLogPanel = document.getElementById('ffmpegLogPanel');
+const ffmpegLogEntries = document.getElementById('ffmpegLogEntries');
+const clearFfmpegLogBtn = document.getElementById('clearFfmpegLogBtn');
+const closeFfmpegLogBtn = document.getElementById('closeFfmpegLogBtn');
+const mediaErrorOverlay = document.getElementById('mediaErrorOverlay');
+const mediaErrorTitle = document.getElementById('mediaErrorTitle');
+const mediaErrorDetail = document.getElementById('mediaErrorDetail');
+const transcodeFallbackBtn = document.getElementById('transcodeFallbackBtn');
+const errorViewLogBtn = document.getElementById('errorViewLogBtn');
 
 let docFormat = 'ass';
 let rawDocumentText = '';
@@ -2965,11 +3286,18 @@ let parsedRows = [];
 let waveformPeaks = [];
 let durationMs = 16000;
 let playheadMs = 0;
+let videoFps = 23.976;
 let selectedLineNumber = 1;
-let fallbackRequested = false;
+let lastMediaCodecs = null;
 let lineStopAtMs = null;
 let linePlayRafId = 0;
 let linePlayLastTs = 0;
+let ffmpegLogs = [];
+let octopusInstance = null;
+let octopusReady = false;
+let octopusFallbackMode = false;
+let lastOctopusTrack = '';
+let lastOctopusTimeSync = 0;
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 8;
@@ -3047,10 +3375,44 @@ if (zoomOutBtn) zoomOutBtn.addEventListener('click', () => stepZoomButton('out')
 if (zoomInBtn) zoomInBtn.addEventListener('click', () => stepZoomButton('in'));
 updateZoomControls();
 
+function hideMediaError() {
+  if (mediaErrorOverlay) mediaErrorOverlay.classList.add('hidden');
+  if (transcodeFallbackBtn) {
+    transcodeFallbackBtn.disabled = false;
+    transcodeFallbackBtn.textContent = 'Transcode Fallback (H.264 / AAC)';
+  }
+}
+
+function showMediaError(title, detail, canFallback) {
+  if (mediaErrorTitle) mediaErrorTitle.textContent = title || 'Playback decode error';
+  if (mediaErrorDetail) mediaErrorDetail.textContent = detail || '';
+  if (transcodeFallbackBtn) {
+    transcodeFallbackBtn.classList.toggle('hidden', canFallback === false);
+    transcodeFallbackBtn.disabled = false;
+    transcodeFallbackBtn.textContent = 'Transcode Fallback (H.264 / AAC)';
+  }
+  if (mediaErrorOverlay) mediaErrorOverlay.classList.remove('hidden');
+}
+
 document.getElementById('loadMediaBtn').addEventListener('click', () => {
-  fallbackRequested = false;
+  hideMediaError();
   vscode.postMessage({ type: 'openMediaDialog' });
 });
+
+if (transcodeFallbackBtn) {
+  transcodeFallbackBtn.addEventListener('click', () => {
+    transcodeFallbackBtn.disabled = true;
+    transcodeFallbackBtn.textContent = 'Transcoding H.264 / AAC...';
+    if (mediaStatus) mediaStatus.textContent = '· Transcoding fallback...';
+    vscode.postMessage({ type: 'requestTranscodeFallback' });
+  });
+}
+
+if (errorViewLogBtn && ffmpegLogPanel) {
+  errorViewLogBtn.addEventListener('click', () => {
+    ffmpegLogPanel.classList.remove('hidden');
+  });
+}
 
 document.getElementById('splitRawBtn').addEventListener('click', () => {
   vscode.postMessage({ type: 'openRawSplit' });
@@ -3192,6 +3554,98 @@ function stepToLine(delta) {
   seekFromMs(target.startMs);
 }
 
+function renderFfmpegLogs() {
+  if (ffmpegLogCount) ffmpegLogCount.textContent = String(ffmpegLogs.length);
+  if (!ffmpegLogEntries) return;
+  const frag = document.createDocumentFragment();
+  if (ffmpegLogs.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'ffmpeg-log-item';
+    empty.textContent = 'No FFmpeg CLI steps recorded yet.';
+    frag.appendChild(empty);
+  } else {
+    ffmpegLogs.forEach((entry) => {
+      const item = document.createElement('div');
+      item.className = 'ffmpeg-log-item' + (entry.level === 'error' ? ' error' : entry.level === 'warn' ? ' warn' : '');
+      const head = document.createElement('div');
+      head.textContent = '[' + (entry.timestamp || '') + '] [' + (entry.stage || 'ffmpeg') + '] ' + (entry.detail || '');
+      item.appendChild(head);
+      if (entry.command) {
+        const cmdEl = document.createElement('div');
+        cmdEl.className = 'ffmpeg-log-cmd';
+        cmdEl.textContent = '$ ' + entry.command;
+        item.appendChild(cmdEl);
+      }
+      frag.appendChild(item);
+    });
+  }
+  ffmpegLogEntries.replaceChildren(frag);
+}
+
+function appendFfmpegLogs(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return;
+  entries.forEach((entry) => {
+    ffmpegLogs.push(entry);
+    const msg = '[ASS Studio][FFmpeg][' + (entry.stage || 'cli') + '] ' + (entry.detail || '') + (entry.command ? ' | CMD: ' + entry.command : '');
+    if (entry.level === 'error') {
+      console.error(msg);
+      if (ffmpegLogPanel) ffmpegLogPanel.classList.remove('hidden');
+    } else if (entry.level === 'warn') {
+      console.warn(msg);
+    } else {
+      console.log(msg);
+    }
+  });
+  renderFfmpegLogs();
+}
+
+if (toggleFfmpegLogBtn && ffmpegLogPanel) {
+  toggleFfmpegLogBtn.addEventListener('click', () => {
+    ffmpegLogPanel.classList.toggle('hidden');
+  });
+}
+if (closeFfmpegLogBtn && ffmpegLogPanel) {
+  closeFfmpegLogBtn.addEventListener('click', () => {
+    ffmpegLogPanel.classList.add('hidden');
+  });
+}
+if (clearFfmpegLogBtn) {
+  clearFfmpegLogBtn.addEventListener('click', () => {
+    ffmpegLogs = [];
+    renderFfmpegLogs();
+  });
+}
+renderFfmpegLogs();
+
+function commitFrameJump() {
+  if (!frameJumpInput) return;
+  const parsed = Number(frameJumpInput.value);
+  if (Number.isFinite(parsed) && parsed >= 0) {
+    const safeFps = videoFps > 0 ? videoFps : 23.976;
+    seekFromMs(Math.round((parsed / safeFps) * 1000));
+  } else {
+    const safeFps = videoFps > 0 ? videoFps : 23.976;
+    frameJumpInput.value = String(Math.round((playheadMs / 1000) * safeFps));
+  }
+}
+
+if (frameJumpInput) {
+  frameJumpInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitFrameJump();
+      frameJumpInput.blur();
+    } else if (e.key === 'Escape') {
+      const safeFps = videoFps > 0 ? videoFps : 23.976;
+      frameJumpInput.value = String(Math.round((playheadMs / 1000) * safeFps));
+      frameJumpInput.blur();
+    }
+  });
+  frameJumpInput.addEventListener('blur', () => {
+    commitFrameJump();
+  });
+}
+
 if (prevLineBtn) prevLineBtn.addEventListener('click', () => stepToLine(-1));
 if (nextLineBtn) nextLineBtn.addEventListener('click', () => stepToLine(1));
 
@@ -3272,10 +3726,124 @@ function wirePaneResizer(el, axis) {
 wirePaneResizer(colResizer, 'col');
 wirePaneResizer(rowResizer, 'row');
 
-if (typeof ResizeObserver !== 'undefined' && canvas) {
-  new ResizeObserver(() => drawPeaks()).observe(canvas);
+function enableDomSubtitleFallback() {
+  octopusReady = false;
+  octopusFallbackMode = true;
+  if (assCanvas) assCanvas.classList.add('hidden');
+  if (overlay) overlay.classList.remove('hidden');
+}
+
+function syncAssCanvasBounds() {
+  if (!videoStage || !assCanvas) return;
+  const stageW = videoStage.clientWidth;
+  const stageH = videoStage.clientHeight;
+  if (stageW <= 0 || stageH <= 0) return;
+  let ratio = 16 / 9;
+  if (videoEl && videoEl.src && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+    ratio = videoEl.videoWidth / videoEl.videoHeight;
+  }
+  const stageRatio = stageW / stageH;
+  let drawW = stageW;
+  let drawH = stageH;
+  if (stageRatio > ratio) {
+    drawW = Math.max(2, Math.floor(stageH * ratio));
+  } else {
+    drawH = Math.max(2, Math.floor(stageW / ratio));
+  }
+  const left = Math.floor((stageW - drawW) / 2);
+  const top = Math.floor((stageH - drawH) / 2);
+  assCanvas.style.left = left + 'px';
+  assCanvas.style.top = top + 'px';
+  assCanvas.style.width = drawW + 'px';
+  assCanvas.style.height = drawH + 'px';
+
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const pixelW = Math.max(2, Math.round(drawW * dpr));
+  const pixelH = Math.max(2, Math.round(drawH * dpr));
+  if (octopusInstance && octopusReady) {
+    octopusInstance.resize(pixelW, pixelH);
+    octopusInstance.setCurrentTime(playheadMs / 1000);
+  }
+}
+
+async function initSubtitlesOctopus() {
+  if (!assCanvas || !videoStage || typeof window.SubtitlesOctopus !== 'function') {
+    enableDomSubtitleFallback();
+    return;
+  }
+  const workerUri = videoStage.getAttribute('data-octopus-worker') || '';
+  const baseUri = videoStage.getAttribute('data-octopus-base') || '';
+  const fontUri = videoStage.getAttribute('data-octopus-font') || '';
+  if (!workerUri || !baseUri) {
+    enableDomSubtitleFallback();
+    return;
+  }
+
+  let workerUrl = workerUri;
+  try {
+    const resp = await fetch(workerUri);
+    if (resp.ok) {
+      const workerCode = await resp.text();
+      const bootstrap = 'var Module = { locateFile: function(p) { return ' + JSON.stringify(baseUri) + ' + p; } };\\n' + workerCode;
+      workerUrl = URL.createObjectURL(new Blob([bootstrap], { type: 'application/javascript' }));
+    }
+  } catch {
+    // fallback directly to workerUri
+  }
+
+  syncAssCanvasBounds();
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  assCanvas.width = Math.max(320, Math.round((videoStage.clientWidth || 640) * dpr));
+  assCanvas.height = Math.max(180, Math.round((videoStage.clientHeight || 360) * dpr));
+
+  const fontsMap = fontUri
+    ? {
+        'liberation sans': fontUri,
+        arial: fontUri,
+        'plus jakarta sans': fontUri,
+        'jetbrains mono': fontUri,
+        'sans-serif': fontUri,
+      }
+    : {};
+
+  try {
+    octopusInstance = new window.SubtitlesOctopus({
+      canvas: assCanvas,
+      subContent: serializeAsTarget('ass'),
+      availableFonts: fontsMap,
+      fallbackFont: fontUri || undefined,
+      workerUrl,
+      targetFps: 30,
+      prescaleFactor: 1.0,
+      onReady: () => {
+        octopusReady = true;
+        octopusFallbackMode = false;
+        assCanvas.classList.remove('hidden');
+        if (overlay) overlay.classList.add('hidden');
+        syncAssCanvasBounds();
+        const assText = serializeAsTarget('ass');
+        lastOctopusTrack = assText;
+        octopusInstance.setTrack(assText);
+        octopusInstance.setCurrentTime(playheadMs / 1000);
+        octopusInstance.setIsPaused(!videoEl || videoEl.paused, playheadMs / 1000);
+      },
+      onError: () => {
+        enableDomSubtitleFallback();
+      },
+    });
+  } catch {
+    enableDomSubtitleFallback();
+  }
+}
+
+if (typeof ResizeObserver !== 'undefined') {
+  if (canvas) new ResizeObserver(() => drawPeaks()).observe(canvas);
+  if (videoStage) new ResizeObserver(() => syncAssCanvasBounds()).observe(videoStage);
 } else {
-  window.addEventListener('resize', drawPeaks);
+  window.addEventListener('resize', () => {
+    drawPeaks();
+    syncAssCanvasBounds();
+  });
 }
 
 playBtn.addEventListener('click', () => {
@@ -3292,22 +3860,57 @@ playBtn.addEventListener('click', () => {
   }
 });
 
-videoEl.addEventListener('play', () => { playBtn.textContent = 'Pause'; });
+videoEl.addEventListener('loadedmetadata', () => {
+  syncAssCanvasBounds();
+});
+videoEl.addEventListener('play', () => {
+  playBtn.textContent = 'Pause';
+  if (octopusInstance && octopusReady) {
+    octopusInstance.setIsPaused(false, videoEl.currentTime || 0);
+  }
+});
 videoEl.addEventListener('pause', () => {
   playBtn.textContent = 'Play';
+  if (octopusInstance && octopusReady) {
+    octopusInstance.setIsPaused(true, videoEl.currentTime || 0);
+  }
   if (lineStopAtMs !== null && playheadMs < lineStopAtMs) {
     stopLinePlaybackLoop();
   }
 });
+videoEl.addEventListener('seeked', () => {
+  if (octopusInstance && octopusReady) {
+    octopusInstance.setCurrentTime(videoEl.currentTime || 0);
+  }
+});
+videoEl.addEventListener('ratechange', () => {
+  if (octopusInstance && octopusReady) {
+    octopusInstance.setRate(videoEl.playbackRate || 1);
+  }
+});
 videoEl.addEventListener('error', () => {
   stopLinePlaybackLoop();
-  if (videoEl.src && !fallbackRequested) {
-    fallbackRequested = true;
-    if (mediaStatus) mediaStatus.textContent = '· Trying WebM fallback...';
-    vscode.postMessage({ type: 'requestWebmFallback' });
-  } else if (mediaStatus && videoEl.src) {
-    mediaStatus.textContent = '· Video decode error';
-  }
+  if (!videoEl.src) return;
+  const err = videoEl.error;
+  const codeMap = {
+    1: 'MEDIA_ERR_ABORTED',
+    2: 'MEDIA_ERR_NETWORK',
+    3: 'MEDIA_ERR_DECODE (unsupported codec or 10-bit pixel format)',
+    4: 'MEDIA_ERR_SRC_NOT_SUPPORTED (codec rejected by webview)',
+  };
+  const errDesc = err ? (codeMap[err.code] || ('MediaError #' + err.code)) : 'HTML5 video playback error';
+  const codecPrefix = lastMediaCodecs
+    ? ('Streams: ' + lastMediaCodecs.videoCodec + ' (' + lastMediaCodecs.pixFmt + ') / ' + lastMediaCodecs.audioCodec + '. ')
+    : '';
+  const fullDetail = codecPrefix + errDesc + (err && err.message ? ': ' + err.message : '');
+  appendFfmpegLogs([{
+    timestamp: new Date().toISOString().slice(11, 23),
+    stage: 'decode-error',
+    detail: fullDetail,
+    level: 'error',
+  }]);
+  if (mediaStatus) mediaStatus.textContent = '· Decode error (fallback available)';
+  showMediaError('Browser/webview cannot decode stream-copied video/audio', fullDetail, true);
 });
 
 seeker.addEventListener('input', () => {
@@ -3769,36 +4372,55 @@ function renderActiveView() {
 
 function renderSyncedViews() {
   timecode.textContent = fmt(playheadMs);
+  const safeFps = videoFps > 0 ? videoFps : 23.976;
+  if (fpsReadout) fpsReadout.textContent = safeFps + 'fps';
+  if (frameJumpInput && document.activeElement !== frameJumpInput) {
+    frameJumpInput.value = String(Math.max(0, Math.round((playheadMs / 1000) * safeFps)));
+  }
   renderActiveView();
-  const active = parsedRows.find((r) => playheadMs >= r.startMs && playheadMs <= r.endMs);
-  if (!active) {
-    overlay.replaceChildren();
-  } else {
-    const elapsed = playheadMs - active.startMs;
-    let offset = 0;
-    const frag = document.createDocumentFragment();
-    const blockRegex = /\\{([^}]*)\\}([^{]*)/g;
-    let match;
-    let matchedAny = false;
-    while ((match = blockRegex.exec(active.text)) !== null) {
-      matchedAny = true;
-      const tags = match[1];
-      const word = match[2];
-      const k = /\\\\(?:kf|ko|k|K)(\\d+)/.exec(tags);
-      const dur = k ? Number(k[1]) * 10 : 0;
-      const done = dur === 0 || elapsed >= offset + dur / 2;
-      offset += dur;
-      if (word) {
-        const span = document.createElement('span');
-        span.className = done ? 'k-done' : 'k-pending';
-        span.textContent = word;
-        frag.appendChild(span);
-      }
+  if (octopusInstance && octopusReady) {
+    const assText = serializeAsTarget('ass');
+    if (assText !== lastOctopusTrack) {
+      lastOctopusTrack = assText;
+      octopusInstance.setTrack(assText);
     }
-    if (matchedAny) {
-      overlay.replaceChildren(frag);
+    const nowPerf = performance.now();
+    const isVidPlaying = Boolean(videoEl && videoEl.src && !videoEl.paused);
+    if (!isVidPlaying || nowPerf - lastOctopusTimeSync >= 80) {
+      lastOctopusTimeSync = nowPerf;
+      octopusInstance.setCurrentTime(playheadMs / 1000);
+    }
+  } else if (octopusFallbackMode && overlay) {
+    const active = parsedRows.find((r) => playheadMs >= r.startMs && playheadMs <= r.endMs);
+    if (!active) {
+      overlay.replaceChildren();
     } else {
-      overlay.textContent = active.text.replace(/\\{[^}]*\\}/g, '');
+      const elapsed = playheadMs - active.startMs;
+      let offset = 0;
+      const frag = document.createDocumentFragment();
+      const blockRegex = /\\{([^}]*)\\}([^{]*)/g;
+      let match;
+      let matchedAny = false;
+      while ((match = blockRegex.exec(active.text)) !== null) {
+        matchedAny = true;
+        const tags = match[1];
+        const word = match[2];
+        const k = /\\\\(?:kf|ko|k|K)(\\d+)/.exec(tags);
+        const dur = k ? Number(k[1]) * 10 : 0;
+        const done = dur === 0 || elapsed >= offset + dur / 2;
+        offset += dur;
+        if (word) {
+          const span = document.createElement('span');
+          span.className = done ? 'k-done' : 'k-pending';
+          span.textContent = word;
+          frag.appendChild(span);
+        }
+      }
+      if (matchedAny) {
+        overlay.replaceChildren(frag);
+      } else {
+        overlay.textContent = active.text.replace(/\\{[^}]*\\}/g, '');
+      }
     }
   }
   drawPeaks();
@@ -3908,13 +4530,31 @@ window.addEventListener('message', (event) => {
     if (window.assModals) window.assModals.setLibrary(msg.styles);
   } else if (msg.type === 'mergeImportedStyles') {
     if (window.assModals) window.assModals.mergeLibrary(msg.styles);
+  } else if (msg.type === 'ffmpegLogs') {
+    appendFfmpegLogs(msg.entries || []);
+  } else if (msg.type === 'mediaError') {
+    showMediaError(msg.title, msg.detail, msg.canFallback !== false);
   } else if (msg.type === 'mediaLoaded') {
+    hideMediaError();
+    lastMediaCodecs = {
+      videoCodec: msg.videoCodec || 'unknown',
+      pixFmt: msg.pixFmt || 'n/a',
+      audioCodec: msg.audioCodec || 'unknown',
+      mode: msg.mode || 'copy',
+    };
     videoEl.pause();
     videoEl.removeAttribute('src');
     videoEl.load();
     videoEl.src = msg.mediaUri;
     videoEl.load();
-    if (mediaStatus) mediaStatus.textContent = msg.fileName ? '· ' + msg.fileName : '';
+    if (typeof msg.fps === 'number' && msg.fps > 0) {
+      videoFps = msg.fps;
+    }
+    if (mediaStatus) {
+      mediaStatus.textContent = msg.fileName
+        ? '· ' + msg.fileName + ' (' + lastMediaCodecs.videoCodec + ' · ' + lastMediaCodecs.mode + ')'
+        : '';
+    }
     durationMs = Math.round((msg.durationSec || 16) * 1000);
     seeker.max = String(msg.durationSec || 100);
     audioDuration.textContent = fmt(durationMs);
@@ -3927,6 +4567,7 @@ window.addEventListener('message', (event) => {
   }
 });
 
+void initSubtitlesOctopus();
 vscode.postMessage({ type: 'ready' });`;
 
   const generated: GeneratedExtensionFile[] = [

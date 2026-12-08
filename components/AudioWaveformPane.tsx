@@ -7,6 +7,7 @@ import {
   formatMsToBroadcastTimecode,
   parseKaraokeTokens,
 } from '@/lib/ass-parser';
+import { useWorkbenchTheme } from '@/lib/theme-store';
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 8;
@@ -47,6 +48,8 @@ export function AudioWaveformPane({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const dragSessionRef = useRef<DragSession>({ mode: 'none' });
+  const theme = useWorkbenchTheme();
+  const isLight = theme === 'light';
 
   const [zoom, setZoom] = useState<number>(1);
   const [viewStartMs, setViewStartMs] = useState<number>(0);
@@ -186,21 +189,35 @@ export function AudioWaveformPane({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.fillStyle = '#09090B';
+    const canvasBg = isLight ? '#FFFFFF' : '#09090B';
+    const wholeTickColor = isLight ? '#E0E2E7' : '#1F1F24';
+    const subTickColor = isLight ? '#EFF1F5' : '#141418';
+    const rulerLabelColor = isLight ? '#4B505C' : '#52525B';
+    const centerAxisColor = isLight ? '#D4D7DE' : '#27272A';
+    const selFillColor = isLight ? 'rgba(0, 85, 255, 0.08)' : 'rgba(250, 250, 250, 0.10)';
+    const unselFillColor = isLight ? 'rgba(75, 80, 92, 0.05)' : 'rgba(161, 161, 170, 0.04)';
+    const selBorderColor = isLight ? '#111215' : '#FAFAFA';
+    const syllableDashColor = isLight ? '#7C8290' : '#71717A';
+    const barPastColor = isLight ? '#111215' : '#FAFAFA';
+    const barFutureColor = isLight ? '#B8BECB' : '#52525B';
+    const playheadColor = isLight ? '#E03131' : '#FAFAFA';
+    const panTrackBg = isLight ? '#E8E9EC' : '#18181B';
+    const panThumbBg = isLight ? '#4B505C' : '#A1A1AA';
+
+    ctx.fillStyle = canvasBg;
     ctx.fillRect(0, 0, width, height);
 
     const msToX = (ms: number) => ((ms - windowStartMs) / windowDuration) * width;
 
     // Broadcast time rulers (sub-second ticks at higher zoom levels)
     const tickStepMs = zoom >= 6 ? 250 : zoom >= 3 ? 500 : 1000;
-    ctx.strokeStyle = '#18181B';
-    ctx.fillStyle = '#52525B';
+    ctx.fillStyle = rulerLabelColor;
     ctx.font = '10px monospace';
     const firstTick = Math.ceil(windowStartMs / tickStepMs) * tickStepMs;
     for (let t = firstTick; t <= windowEndMs; t += tickStepMs) {
       const x = msToX(t);
       const isWholeSec = t % 1000 === 0;
-      ctx.strokeStyle = isWholeSec ? '#1F1F24' : '#141418';
+      ctx.strokeStyle = isWholeSec ? wholeTickColor : subTickColor;
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, height);
@@ -213,7 +230,7 @@ export function AudioWaveformPane({
 
     // Center axis
     const midY = height / 2;
-    ctx.strokeStyle = '#27272A';
+    ctx.strokeStyle = centerAxisColor;
     ctx.beginPath();
     ctx.moveTo(0, midY);
     ctx.lineTo(width, midY);
@@ -226,11 +243,11 @@ export function AudioWaveformPane({
       const x2 = Math.min(width, msToX(line.endMs));
       const isSelected = line.id === selectedLineId;
 
-      ctx.fillStyle = isSelected ? 'rgba(250, 250, 250, 0.10)' : 'rgba(161, 161, 170, 0.04)';
+      ctx.fillStyle = isSelected ? selFillColor : unselFillColor;
       ctx.fillRect(x1, 18, Math.max(2, x2 - x1), height - 24);
 
       if (isSelected) {
-        ctx.strokeStyle = '#FAFAFA';
+        ctx.strokeStyle = selBorderColor;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.moveTo(x1, 18);
@@ -241,7 +258,7 @@ export function AudioWaveformPane({
 
         // Draw karaoke syllable tick markers
         const kTokens = parseKaraokeTokens(line.text);
-        ctx.strokeStyle = '#71717A';
+        ctx.strokeStyle = syllableDashColor;
         ctx.lineWidth = 1;
         for (const tok of kTokens) {
           if (tok.durationMs <= 0) continue;
@@ -274,7 +291,7 @@ export function AudioWaveformPane({
         const barTime = (idx / peaks.length) * safeDuration;
         const x = msToX(barTime);
         const isPast = barTime <= currentTimeMs;
-        ctx.fillStyle = isPast ? '#FAFAFA' : '#52525B';
+        ctx.fillStyle = isPast ? barPastColor : barFutureColor;
         ctx.fillRect(x, midY - barH / 2, Math.max(1, barStep - 0.8), barH);
       }
     }
@@ -282,14 +299,14 @@ export function AudioWaveformPane({
     // Playhead cursor
     const playX = msToX(currentTimeMs);
     if (playX >= 0 && playX <= width) {
-      ctx.strokeStyle = '#FAFAFA';
+      ctx.strokeStyle = playheadColor;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(playX, 0);
       ctx.lineTo(playX, height);
       ctx.stroke();
 
-      ctx.fillStyle = '#FAFAFA';
+      ctx.fillStyle = playheadColor;
       ctx.fillRect(playX - 4, 0, 8, 6);
     }
 
@@ -298,9 +315,9 @@ export function AudioWaveformPane({
       const thumbRatio = windowDuration / safeDuration;
       const thumbX = (windowStartMs / safeDuration) * width;
       const thumbW = Math.max(20, thumbRatio * width);
-      ctx.fillStyle = '#18181B';
+      ctx.fillStyle = panTrackBg;
       ctx.fillRect(0, height - 4, width, 4);
-      ctx.fillStyle = '#A1A1AA';
+      ctx.fillStyle = panThumbBg;
       ctx.fillRect(thumbX, height - 4, thumbW, 4);
     }
   }, [
@@ -315,6 +332,7 @@ export function AudioWaveformPane({
     zoom,
     viewportSize.width,
     viewportSize.height,
+    isLight,
   ]);
 
   const xToMs = (clientX: number): number => {
@@ -422,14 +440,14 @@ export function AudioWaveformPane({
   const formattedZoom = Number.isInteger(zoom) ? `${zoom}x` : `${zoom.toFixed(1)}x`;
 
   return (
-    <div className="flex flex-col h-full bg-[#0D0D10] border border-[#27272A] min-h-0">
-      <div className="flex items-center justify-between gap-4 px-3 py-2 border-b border-[#27272A] bg-[#121216]">
+    <div className="flex flex-col h-full bg-[var(--bg-panel)] border border-[var(--border-hairline)] min-h-0">
+      <div className="flex items-center justify-between gap-4 px-3 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
         <div className="flex items-center gap-2 min-w-0">
-          <AudioWaveform className="w-3.5 h-3.5 text-[#A1A1AA] shrink-0" />
-          <span className="text-xs font-medium text-[#FAFAFA] whitespace-nowrap">
+          <AudioWaveform className="w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0" />
+          <span className="text-xs font-medium text-[var(--ink-primary)] whitespace-nowrap">
             Audio Waveform & Timing
           </span>
-          <span className="text-xs text-[#71717A] whitespace-nowrap truncate">
+          <span className="text-xs text-[var(--ink-muted)] whitespace-nowrap truncate">
             · Scroll to zoom · {zoom > 1 ? 'Drag to pan · ' : ''}Drag edges to time
           </span>
         </div>
@@ -441,11 +459,11 @@ export function AudioWaveformPane({
             disabled={zoom <= MIN_ZOOM}
             aria-label="Zoom out waveform"
             title="Zoom out"
-            className="p-1 text-[#A1A1AA] hover:text-[#FAFAFA] disabled:opacity-40 border border-[#27272A] whitespace-nowrap shrink-0"
+            className="p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 border border-[var(--border-hairline)] whitespace-nowrap shrink-0"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <span className="font-mono text-xs text-[#D4D4D8] tabular-nums w-9 text-center whitespace-nowrap shrink-0">
+          <span className="font-mono text-xs text-[var(--ink-primary)] tabular-nums w-9 text-center whitespace-nowrap shrink-0">
             {formattedZoom}
           </span>
           <button
@@ -454,14 +472,14 @@ export function AudioWaveformPane({
             disabled={zoom >= MAX_ZOOM}
             aria-label="Zoom in waveform"
             title="Zoom in (up to 8x)"
-            className="p-1 text-[#A1A1AA] hover:text-[#FAFAFA] disabled:opacity-40 border border-[#27272A] whitespace-nowrap shrink-0"
+            className="p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 border border-[var(--border-hairline)] whitespace-nowrap shrink-0"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
-      <div ref={containerRef} className="relative flex-1 min-h-[210px] bg-[#09090B]">
+      <div ref={containerRef} className="relative flex-1 min-h-[210px] bg-[var(--bg-editor)]">
         <canvas
           ref={canvasRef}
           onPointerDown={handlePointerDown}
@@ -472,8 +490,8 @@ export function AudioWaveformPane({
         />
       </div>
 
-      <div className="flex items-center justify-between gap-4 px-3 py-2 border-t border-[#27272A] bg-[#121216] text-xs">
-        <div className="flex items-center gap-3 text-[#A1A1AA] font-mono tabular-nums">
+      <div className="flex items-center justify-between gap-4 px-3 py-2 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs">
+        <div className="flex items-center gap-3 text-[var(--ink-secondary)] font-mono tabular-nums">
           {selectedLine ? (
             <>
               <span>Line {selectedLine.lineNumber}</span>
@@ -490,7 +508,7 @@ export function AudioWaveformPane({
           )}
         </div>
 
-        <span className="font-mono text-[#71717A] tabular-nums whitespace-nowrap">
+        <span className="font-mono text-[var(--ink-muted)] tabular-nums whitespace-nowrap">
           48kHz PCM Peaks · {peaks.length} buckets
         </span>
       </div>

@@ -51,15 +51,15 @@ function AssColorControl({
   const { hex, alpha } = assHexToRgba(assColor);
 
   return (
-    <div className="p-2.5 bg-[#09090B] border border-[#27272A] flex flex-col gap-2">
+    <div className="p-2.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-[#E4E4E7]">{label}</span>
+        <span className="text-xs font-medium text-[var(--ink-primary)]">{label}</span>
         <input
           type="text"
           value={assColor}
           onChange={(e) => onChange(e.target.value)}
           aria-label={`${label} ASS hex`}
-          className="w-24 bg-[#121216] border border-[#27272A] px-1.5 py-0.5 font-mono text-[11px] text-[#FAFAFA] tabular-nums focus:outline-none focus:border-[#FAFAFA]"
+          className="w-24 bg-[var(--bg-elevated)] border border-[var(--border-hairline)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ink-primary)] tabular-nums focus:outline-none focus:border-[var(--accent-focus)]"
         />
       </div>
 
@@ -69,11 +69,11 @@ function AssColorControl({
           value={hex}
           onChange={(e) => onChange(rgbaToAssHex(e.target.value, alpha))}
           aria-label={`${label} color picker`}
-          className="w-8 h-7 bg-transparent border border-[#27272A] cursor-pointer p-0 shrink-0"
+          className="w-8 h-7 bg-transparent border border-[var(--border-hairline)] cursor-pointer p-0 shrink-0"
         />
 
         <div className="flex-1 flex flex-col gap-0.5">
-          <div className="flex items-center justify-between text-[10px] font-mono text-[#71717A] tabular-nums">
+          <div className="flex items-center justify-between text-[10px] font-mono text-[var(--ink-muted)] tabular-nums">
             <span>Alpha</span>
             <span>
               {alpha} ({Math.round((1 - alpha / 255) * 100)}% opaque)
@@ -86,7 +86,7 @@ function AssColorControl({
             value={alpha}
             onChange={(e) => onChange(rgbaToAssHex(hex, Number(e.target.value)))}
             aria-label={`${label} alpha slider`}
-            className="w-full accent-[#FAFAFA] h-1.5 bg-[#27272A] cursor-pointer"
+            className="w-full accent-[var(--accent-action)] h-1.5 bg-[var(--border-hairline)] cursor-pointer"
           />
         </div>
       </div>
@@ -150,23 +150,23 @@ export function StyleEditorModal({
 
   return (
     <div
-      className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label={modeTitle}
     >
-      <div className="w-full max-w-4xl bg-[#0D0D10] border border-[#27272A] flex flex-col max-h-[92vh]">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#27272A] bg-[#121216]">
+      <div className="w-full max-w-4xl bg-[var(--bg-panel)] border border-[var(--border-hairline)] flex flex-col max-h-[92vh]">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
           <div className="flex items-center gap-2">
-            <Type className="w-4 h-4 text-[#FAFAFA]" />
-            <h2 className="text-sm font-semibold text-[#FAFAFA]">{modeTitle}</h2>
-            <span className="text-xs font-mono text-[#71717A]">· SubStation Alpha v4+ Style</span>
+            <Type className="w-4 h-4 text-[var(--ink-primary)]" />
+            <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{modeTitle}</h2>
+            <span className="text-xs font-mono text-[var(--ink-muted)]">· SubStation Alpha v4+ Style</span>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close Style Editor"
-            className="p-1 text-[#A1A1AA] hover:text-[#FAFAFA]"
+            className="p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           >
             <X className="w-4 h-4" />
           </button>
@@ -174,26 +174,26 @@ export function StyleEditorModal({
 
         <form onSubmit={handleSubmit} className="overflow-auto p-4 flex flex-col gap-4">
           {/* Row 1: Style Name, Font, Size, B/I/U/S */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 p-3 bg-[#121216] border border-[#27272A]">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 p-3 bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
             <label className="md:col-span-4 flex flex-col gap-1 text-xs">
-              <span className="text-[#A1A1AA]">Style Name</span>
+              <span className="text-[var(--ink-secondary)]">Style Name</span>
               <input
                 type="text"
                 value={draft.name}
                 onChange={(e) => update('name', e.target.value)}
                 required
-                className="px-2.5 py-1.5 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+                className="px-2.5 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-focus)]"
               />
             </label>
 
             <label className="md:col-span-4 flex flex-col gap-1 text-xs">
-              <span className="text-[#A1A1AA]">Font Typeface</span>
+              <span className="text-[var(--ink-secondary)]">Font Typeface</span>
               <input
                 type="text"
                 list="ass-font-suggestions"
                 value={draft.fontname}
                 onChange={(e) => update('fontname', e.target.value)}
-                className="px-2.5 py-1.5 bg-[#09090B] border border-[#27272A] text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+                className="px-2.5 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-focus)]"
               />
               <datalist id="ass-font-suggestions">
                 <option value="Plus Jakarta Sans" />
@@ -207,23 +207,23 @@ export function StyleEditorModal({
             </label>
 
             <label className="md:col-span-2 flex flex-col gap-1 text-xs">
-              <span className="text-[#A1A1AA]">Font Size</span>
+              <span className="text-[var(--ink-secondary)]">Font Size</span>
               <input
                 type="number"
                 min={6}
                 max={300}
                 value={draft.fontsize}
                 onChange={(e) => update('fontsize', Number(e.target.value) || 48)}
-                className="px-2.5 py-1.5 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums focus:outline-none focus:border-[#FAFAFA]"
+                className="px-2.5 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] tabular-nums focus:outline-none focus:border-[var(--accent-focus)]"
               />
             </label>
 
             <label className="md:col-span-2 flex flex-col gap-1 text-xs">
-              <span className="text-[#A1A1AA]">Encoding</span>
+              <span className="text-[var(--ink-secondary)]">Encoding</span>
               <select
                 value={draft.encoding}
                 onChange={(e) => update('encoding', Number(e.target.value))}
-                className="px-2 py-1.5 bg-[#09090B] border border-[#27272A] text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+                className="px-2 py-1.5 bg-[var(--bg-editor)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-focus)]"
               >
                 {ENCODING_OPTIONS.map((enc) => (
                   <option key={enc.value} value={enc.value}>
@@ -233,43 +233,43 @@ export function StyleEditorModal({
               </select>
             </label>
 
-            <div className="md:col-span-12 flex flex-wrap items-center gap-5 pt-1 border-t border-[#27272A]">
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#E4E4E7] cursor-pointer">
+            <div className="md:col-span-12 flex flex-wrap items-center gap-5 pt-1 border-t border-[var(--border-hairline)]">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-primary)] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={draft.bold}
                   onChange={(e) => update('bold', e.target.checked)}
-                  className="accent-[#FAFAFA]"
+                  className="accent-[var(--accent-action)]"
                 />
                 <span className="font-bold">Bold</span>
               </label>
 
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#E4E4E7] cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-primary)] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={draft.italic}
                   onChange={(e) => update('italic', e.target.checked)}
-                  className="accent-[#FAFAFA]"
+                  className="accent-[var(--accent-action)]"
                 />
                 <span className="italic">Italic</span>
               </label>
 
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#E4E4E7] cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-primary)] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={draft.underline}
                   onChange={(e) => update('underline', e.target.checked)}
-                  className="accent-[#FAFAFA]"
+                  className="accent-[var(--accent-action)]"
                 />
                 <span className="underline">Underline</span>
               </label>
 
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#E4E4E7] cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-primary)] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={draft.strikeOut}
                   onChange={(e) => update('strikeOut', e.target.checked)}
-                  className="accent-[#FAFAFA]"
+                  className="accent-[var(--accent-action)]"
                 />
                 <span className="line-through">Strikethrough</span>
               </label>
@@ -303,8 +303,8 @@ export function StyleEditorModal({
           {/* Row 3: Alignment 9-Grid + Margins + Outline/Shadow + Transform */}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
             {/* 9 Alignment Radio Matrix */}
-            <div className="md:col-span-3 p-3 bg-[#121216] border border-[#27272A] flex flex-col gap-2">
-              <span className="text-xs font-medium text-[#A1A1AA]">
+            <div className="md:col-span-3 p-3 bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex flex-col gap-2">
+              <span className="text-xs font-medium text-[var(--ink-secondary)]">
                 Alignment (Numpad 1–9)
               </span>
               <div className="grid grid-cols-3 gap-1.5 flex-1">
@@ -315,8 +315,8 @@ export function StyleEditorModal({
                       key={cell.value}
                       className={`flex items-center justify-center gap-1.5 py-2 border font-mono text-xs cursor-pointer transition-colors ${
                         selected
-                          ? 'bg-[#FAFAFA] text-[#09090B] border-[#FAFAFA] font-semibold'
-                          : 'bg-[#09090B] text-[#D4D4D8] border-[#27272A] hover:bg-[#18181B]'
+                          ? 'bg-[var(--accent-action)] text-[var(--accent-action-fg)] border-[var(--accent-action)] font-semibold'
+                          : 'bg-[var(--bg-editor)] text-[var(--ink-secondary)] border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                       }`}
                     >
                       <input
@@ -335,72 +335,72 @@ export function StyleEditorModal({
             </div>
 
             {/* Margins & Border/Shadow */}
-            <div className="md:col-span-4 p-3 bg-[#121216] border border-[#27272A] flex flex-col gap-3">
-              <span className="text-xs font-medium text-[#A1A1AA]">
+            <div className="md:col-span-4 p-3 bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex flex-col gap-3">
+              <span className="text-xs font-medium text-[var(--ink-secondary)]">
                 Margins & Outline / Shadow (px)
               </span>
               <div className="grid grid-cols-3 gap-2">
                 <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-[#71717A]">Left</span>
+                  <span className="text-[var(--ink-muted)]">Left</span>
                   <input
                     type="number"
                     min={0}
                     value={draft.marginL}
                     onChange={(e) => update('marginL', Number(e.target.value) || 0)}
-                    className="px-2 py-1 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums"
+                    className="px-2 py-1 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] tabular-nums"
                   />
                 </label>
                 <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-[#71717A]">Right</span>
+                  <span className="text-[var(--ink-muted)]">Right</span>
                   <input
                     type="number"
                     min={0}
                     value={draft.marginR}
                     onChange={(e) => update('marginR', Number(e.target.value) || 0)}
-                    className="px-2 py-1 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums"
+                    className="px-2 py-1 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] tabular-nums"
                   />
                 </label>
                 <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-[#71717A]">Bottom (V)</span>
+                  <span className="text-[var(--ink-muted)]">Bottom (V)</span>
                   <input
                     type="number"
                     min={0}
                     value={draft.marginV}
                     onChange={(e) => update('marginV', Number(e.target.value) || 0)}
-                    className="px-2 py-1 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums"
+                    className="px-2 py-1 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] tabular-nums"
                   />
                 </label>
               </div>
 
               <div className="grid grid-cols-3 gap-2">
                 <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-[#71717A]">Outline (px)</span>
+                  <span className="text-[var(--ink-muted)]">Outline (px)</span>
                   <input
                     type="number"
                     step={0.5}
                     min={0}
                     value={draft.outline}
                     onChange={(e) => update('outline', Number(e.target.value) || 0)}
-                    className="px-2 py-1 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums"
+                    className="px-2 py-1 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] tabular-nums"
                   />
                 </label>
                 <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-[#71717A]">Shadow (px)</span>
+                  <span className="text-[var(--ink-muted)]">Shadow (px)</span>
                   <input
                     type="number"
                     step={0.5}
                     min={0}
                     value={draft.shadow}
                     onChange={(e) => update('shadow', Number(e.target.value) || 0)}
-                    className="px-2 py-1 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums"
+                    className="px-2 py-1 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] tabular-nums"
                   />
                 </label>
                 <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-[#71717A]">Border</span>
+                  <span className="text-[var(--ink-muted)]">Border</span>
                   <select
                     value={draft.borderStyle}
                     onChange={(e) => update('borderStyle', Number(e.target.value))}
-                    className="px-1.5 py-1 bg-[#09090B] border border-[#27272A] text-xs text-[#FAFAFA]"
+                    className="px-1.5 py-1 bg-[var(--bg-editor)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)]"
                   >
                     <option value={1}>1: Outline</option>
                     <option value={3}>3: Box</option>
@@ -410,49 +410,49 @@ export function StyleEditorModal({
             </div>
 
             {/* Transform Group */}
-            <div className="md:col-span-5 p-3 bg-[#121216] border border-[#27272A] flex flex-col gap-3">
-              <span className="text-xs font-medium text-[#A1A1AA]">
+            <div className="md:col-span-5 p-3 bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex flex-col gap-3">
+              <span className="text-xs font-medium text-[var(--ink-secondary)]">
                 Transform Group
               </span>
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-[#71717A]">X Scaling (%)</span>
+                  <span className="text-[var(--ink-muted)]">X Scaling (%)</span>
                   <input
                     type="number"
                     min={1}
                     value={draft.scaleX}
                     onChange={(e) => update('scaleX', Number(e.target.value) || 100)}
-                    className="px-2 py-1 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums"
+                    className="px-2 py-1 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] tabular-nums"
                   />
                 </label>
                 <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-[#71717A]">Y Scaling (%)</span>
+                  <span className="text-[var(--ink-muted)]">Y Scaling (%)</span>
                   <input
                     type="number"
                     min={1}
                     value={draft.scaleY}
                     onChange={(e) => update('scaleY', Number(e.target.value) || 100)}
-                    className="px-2 py-1 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums"
+                    className="px-2 py-1 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] tabular-nums"
                   />
                 </label>
                 <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-[#71717A]">Rotation (°)</span>
+                  <span className="text-[var(--ink-muted)]">Rotation (°)</span>
                   <input
                     type="number"
                     step={0.5}
                     value={draft.angle}
                     onChange={(e) => update('angle', Number(e.target.value) || 0)}
-                    className="px-2 py-1 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums"
+                    className="px-2 py-1 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] tabular-nums"
                   />
                 </label>
                 <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-[#71717A]">Spacing (px)</span>
+                  <span className="text-[var(--ink-muted)]">Spacing (px)</span>
                   <input
                     type="number"
                     step={0.5}
                     value={draft.spacing}
                     onChange={(e) => update('spacing', Number(e.target.value) || 0)}
-                    className="px-2 py-1 bg-[#09090B] border border-[#27272A] font-mono text-xs text-[#FAFAFA] tabular-nums"
+                    className="px-2 py-1 bg-[var(--bg-editor)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] tabular-nums"
                   />
                 </label>
               </div>
@@ -460,25 +460,25 @@ export function StyleEditorModal({
           </div>
 
           {/* Row 4: Live Style Preview */}
-          <div className="border border-[#27272A] bg-[#09090B] flex flex-col">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[#27272A] bg-[#121216]">
+          <div className="border border-[var(--border-hairline)] bg-[var(--bg-editor)] flex flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
               <div className="flex items-center gap-2 flex-1 min-w-[200px]">
-                <span className="text-xs text-[#A1A1AA] whitespace-nowrap">Preview Text:</span>
+                <span className="text-xs text-[var(--ink-secondary)] whitespace-nowrap">Preview Text:</span>
                 <input
                   type="text"
                   value={sampleText}
                   onChange={(e) => setSampleText(e.target.value)}
-                  className="flex-1 bg-[#09090B] border border-[#27272A] px-2 py-1 text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
+                  className="flex-1 bg-[var(--bg-editor)] border border-[var(--border-hairline)] px-2 py-1 text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-focus)]"
                 />
               </div>
-              <div className="flex items-center gap-1 bg-[#09090B] p-0.5 border border-[#27272A]">
+              <div className="flex items-center gap-1 bg-[var(--bg-editor)] p-0.5 border border-[var(--border-hairline)]">
                 <button
                   type="button"
                   onClick={() => setPreviewBackdrop('dark')}
                   className={`px-2.5 py-1 text-[11px] ${
                     previewBackdrop === 'dark'
-                      ? 'bg-[#FAFAFA] text-[#09090B] font-medium'
-                      : 'text-[#A1A1AA]'
+                      ? 'bg-[var(--accent-action)] text-[var(--accent-action-fg)] font-medium'
+                      : 'text-[var(--ink-secondary)]'
                   }`}
                 >
                   Dark Broadcast
@@ -488,8 +488,8 @@ export function StyleEditorModal({
                   onClick={() => setPreviewBackdrop('checker')}
                   className={`px-2.5 py-1 text-[11px] ${
                     previewBackdrop === 'checker'
-                      ? 'bg-[#FAFAFA] text-[#09090B] font-medium'
-                      : 'text-[#A1A1AA]'
+                      ? 'bg-[var(--accent-action)] text-[var(--accent-action-fg)] font-medium'
+                      : 'text-[var(--ink-secondary)]'
                   }`}
                 >
                   Checkerboard
@@ -537,17 +537,17 @@ export function StyleEditorModal({
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#27272A]">
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-hairline)]">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-1.5 text-xs text-[#D4D4D8] border border-[#27272A] hover:bg-[#18181B]"
+              className="px-4 py-1.5 text-xs text-[var(--ink-secondary)] border border-[var(--border-hairline)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium bg-[#FAFAFA] text-[#09090B] hover:bg-[#E4E4E7]"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium bg-[var(--accent-action)] text-[var(--accent-action-fg)] hover:opacity-90"
             >
               <Save className="w-3.5 h-3.5" />
               Save Style

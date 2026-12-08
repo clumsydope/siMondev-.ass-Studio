@@ -309,21 +309,21 @@ export function PresetStyleManagerModal({
     const setSelectedIdx = isLib ? setSelectedLibraryIdx : setSelectedScriptIdx;
 
     return (
-      <div className="flex flex-col border border-[#27272A] bg-[#09090B] min-h-0">
+      <div className="flex flex-col border border-[var(--border-hairline)] bg-[var(--bg-editor)] min-h-0">
         {/* Pane Header */}
-        <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[#27272A] bg-[#121216]">
+        <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-xs font-semibold text-[#FAFAFA] whitespace-nowrap">
+            <span className="text-xs font-semibold text-[var(--ink-primary)] whitespace-nowrap">
               {isLib ? 'Preset Style Library' : 'Current Script Styles'}
             </span>
-            <span className="font-mono text-[11px] text-[#71717A] tabular-nums">
+            <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
               · {list.length}
             </span>
           </div>
 
           {isLib ? (
             <div className="flex items-center gap-1.5">
-              <label className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[#D4D4D8] border border-[#27272A] hover:bg-[#18181B] cursor-pointer">
+              <label className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] border border-[var(--border-hairline)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
                 <Upload className="w-3 h-3" />
                 Import
                 <input
@@ -340,22 +340,22 @@ export function PresetStyleManagerModal({
               <button
                 type="button"
                 onClick={handleExportLibraryJson}
-                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[#D4D4D8] border border-[#27272A] hover:bg-[#18181B]"
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] border border-[var(--border-hairline)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
               >
                 <Download className="w-3 h-3" />
                 Export
               </button>
             </div>
           ) : (
-            <span className="text-[11px] font-mono text-[#71717A]">[V4+ Styles]</span>
+            <span className="text-[11px] font-mono text-[var(--ink-muted)]">[V4+ Styles]</span>
           )}
         </div>
 
         {/* List + 5 Symbol Arrange Buttons */}
         <div className="flex flex-1 min-h-[240px] max-h-[280px]">
-          <div className="flex-1 overflow-auto divide-y divide-[#18181B]">
+          <div className="flex-1 overflow-auto divide-y divide-[var(--border-subtle)]">
             {list.length === 0 ? (
-              <div className="p-6 text-center text-xs text-[#71717A]">
+              <div className="p-6 text-center text-xs text-[var(--ink-muted)]">
                 No styles in this list. Click New or copy a style across.
               </div>
             ) : (
@@ -374,7 +374,9 @@ export function PresetStyleManagerModal({
                     onClick={() => setSelectedIdx(idx)}
                     onDoubleClick={() => openEditStyle(side)}
                     className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors ${
-                      selected ? 'bg-[#18181B]' : 'hover:bg-[#121216]'
+                      selected
+                        ? 'bg-[var(--bg-row-selected)]'
+                        : `${idx % 2 === 0 ? 'bg-[var(--bg-row-odd)]' : 'bg-[var(--bg-row-even)]'} hover:bg-[var(--bg-hover)]`
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -384,17 +386,17 @@ export function PresetStyleManagerModal({
                         aria-hidden="true"
                       />
                       <div className="min-w-0">
-                        <div className="font-mono text-xs text-[#FAFAFA] truncate">
+                        <div className="font-mono text-xs text-[var(--ink-primary)] truncate">
                           {style.name}
                         </div>
-                        <div className="text-[11px] text-[#71717A] truncate">
+                        <div className="text-[11px] text-[var(--ink-muted)] truncate">
                           {style.fontname} · {style.fontsize}px · Align {style.alignment}
                         </div>
                       </div>
                     </div>
 
                     {usageCount !== null && (
-                      <span className="font-mono text-[11px] text-[#71717A] tabular-nums shrink-0">
+                      <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0">
                         {usageCount} lines
                       </span>
                     )}
@@ -405,13 +407,13 @@ export function PresetStyleManagerModal({
           </div>
 
           {/* 5 Arrange Symbol Buttons */}
-          <div className="w-10 border-l border-[#27272A] bg-[#121216] flex flex-col items-center justify-center gap-1.5 p-1.5">
+          <div className="w-10 border-l border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex flex-col items-center justify-center gap-1.5 p-1.5">
             <button
               type="button"
               onClick={() => arrangeList(side, 'top')}
               title="Move to Top"
               aria-label={`Move ${side} style to top`}
-              className="w-7 h-7 flex items-center justify-center border border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:text-[#FAFAFA] hover:bg-[#18181B]"
+              className="w-7 h-7 flex items-center justify-center border border-[var(--border-hairline)] bg-[var(--bg-editor)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
             >
               <ArrowUpToLine className="w-3.5 h-3.5" />
             </button>
@@ -420,7 +422,7 @@ export function PresetStyleManagerModal({
               onClick={() => arrangeList(side, 'up')}
               title="Move Up"
               aria-label={`Move ${side} style up`}
-              className="w-7 h-7 flex items-center justify-center border border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:text-[#FAFAFA] hover:bg-[#18181B]"
+              className="w-7 h-7 flex items-center justify-center border border-[var(--border-hairline)] bg-[var(--bg-editor)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
             >
               <ArrowUp className="w-3.5 h-3.5" />
             </button>
@@ -429,7 +431,7 @@ export function PresetStyleManagerModal({
               onClick={() => arrangeList(side, 'down')}
               title="Move Down"
               aria-label={`Move ${side} style down`}
-              className="w-7 h-7 flex items-center justify-center border border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:text-[#FAFAFA] hover:bg-[#18181B]"
+              className="w-7 h-7 flex items-center justify-center border border-[var(--border-hairline)] bg-[var(--bg-editor)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
             >
               <ArrowDown className="w-3.5 h-3.5" />
             </button>
@@ -438,7 +440,7 @@ export function PresetStyleManagerModal({
               onClick={() => arrangeList(side, 'bottom')}
               title="Move to Bottom"
               aria-label={`Move ${side} style to bottom`}
-              className="w-7 h-7 flex items-center justify-center border border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:text-[#FAFAFA] hover:bg-[#18181B]"
+              className="w-7 h-7 flex items-center justify-center border border-[var(--border-hairline)] bg-[var(--bg-editor)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
             >
               <ArrowDownToLine className="w-3.5 h-3.5" />
             </button>
@@ -447,7 +449,7 @@ export function PresetStyleManagerModal({
               onClick={() => arrangeList(side, 'sort')}
               title="Sort Alphabetically"
               aria-label={`Sort ${side} styles alphabetically`}
-              className="w-7 h-7 flex items-center justify-center border border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:text-[#FAFAFA] hover:bg-[#18181B]"
+              className="w-7 h-7 flex items-center justify-center border border-[var(--border-hairline)] bg-[var(--bg-editor)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
             >
               <ArrowDownAZ className="w-3.5 h-3.5" />
             </button>
@@ -455,13 +457,13 @@ export function PresetStyleManagerModal({
         </div>
 
         {/* 5 Action Buttons Arranged in 2 Lines */}
-        <div className="p-2.5 border-t border-[#27272A] bg-[#121216] flex flex-col gap-2">
+        <div className="p-2.5 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex flex-col gap-2">
           {/* Line 1: Wide Transfer Button */}
           <button
             type="button"
             disabled={list.length === 0}
             onClick={() => handleTransfer(side)}
-            className="w-full py-1.5 px-3 text-xs font-medium bg-[#FAFAFA] text-[#09090B] hover:bg-[#E4E4E7] disabled:opacity-40 transition-colors"
+            className="w-full py-1.5 px-3 text-xs font-medium bg-[var(--accent-action)] text-[var(--accent-action-fg)] hover:opacity-90 disabled:opacity-40 transition-opacity"
           >
             {isLib ? 'Copy to Current Script →' : '← Copy to Storage'}
           </button>
@@ -471,7 +473,7 @@ export function PresetStyleManagerModal({
             <button
               type="button"
               onClick={() => openNewStyle(side)}
-              className="py-1.5 px-2 text-xs text-[#FAFAFA] bg-[#09090B] border border-[#27272A] hover:bg-[#18181B]"
+              className="py-1.5 px-2 text-xs text-[var(--ink-primary)] bg-[var(--bg-editor)] border border-[var(--border-hairline)] hover:bg-[var(--bg-hover)]"
             >
               New
             </button>
@@ -479,7 +481,7 @@ export function PresetStyleManagerModal({
               type="button"
               disabled={list.length === 0}
               onClick={() => openEditStyle(side)}
-              className="py-1.5 px-2 text-xs text-[#FAFAFA] bg-[#09090B] border border-[#27272A] hover:bg-[#18181B] disabled:opacity-40"
+              className="py-1.5 px-2 text-xs text-[var(--ink-primary)] bg-[var(--bg-editor)] border border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
             >
               Edit
             </button>
@@ -487,7 +489,7 @@ export function PresetStyleManagerModal({
               type="button"
               disabled={list.length === 0}
               onClick={() => openCopyStyle(side)}
-              className="py-1.5 px-2 text-xs text-[#FAFAFA] bg-[#09090B] border border-[#27272A] hover:bg-[#18181B] disabled:opacity-40"
+              className="py-1.5 px-2 text-xs text-[var(--ink-primary)] bg-[var(--bg-editor)] border border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
             >
               Copy
             </button>
@@ -495,7 +497,7 @@ export function PresetStyleManagerModal({
               type="button"
               disabled={list.length === 0}
               onClick={() => handleDeleteStyle(side)}
-              className="py-1.5 px-2 text-xs text-[#FCA5A5] bg-[#09090B] border border-[#27272A] hover:bg-[#18181B] disabled:opacity-40"
+              className="py-1.5 px-2 text-xs text-[var(--accent-signal)] bg-[var(--bg-editor)] border border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
             >
               Delete
             </button>
@@ -508,19 +510,19 @@ export function PresetStyleManagerModal({
   return (
     <>
       <div
-        className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+        className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
         role="dialog"
         aria-modal="true"
         aria-label="Preset Style Editor"
       >
-        <div className="w-full max-w-5xl bg-[#0D0D10] border border-[#27272A] flex flex-col max-h-[92vh]">
-          <div className="flex items-center justify-between px-4 py-3 border-b border-[#27272A] bg-[#121216]">
+        <div className="w-full max-w-5xl bg-[var(--bg-panel)] border border-[var(--border-hairline)] flex flex-col max-h-[92vh]">
+          <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
             <div className="flex items-center gap-2">
-              <Palette className="w-4 h-4 text-[#FAFAFA]" />
-              <h2 className="text-sm font-semibold text-[#FAFAFA]">
+              <Palette className="w-4 h-4 text-[var(--ink-primary)]" />
+              <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
                 Preset Style Manager
               </h2>
-              <span className="text-xs font-mono text-[#71717A]">
+              <span className="text-xs font-mono text-[var(--ink-muted)]">
                 · Library & Active .ASS Styles
               </span>
             </div>
@@ -528,7 +530,7 @@ export function PresetStyleManagerModal({
               type="button"
               onClick={onClose}
               aria-label="Close Preset Style Manager"
-              className="p-1 text-[#A1A1AA] hover:text-[#FAFAFA]"
+              className="p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
             >
               <X className="w-4 h-4" />
             </button>
@@ -536,12 +538,12 @@ export function PresetStyleManagerModal({
 
           <div className="p-4 overflow-auto flex flex-col gap-3">
             {notice && (
-              <div className="px-3 py-1.5 bg-[#121216] border border-[#27272A] text-xs text-[#E4E4E7] flex items-center justify-between">
+              <div className="px-3 py-1.5 bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] flex items-center justify-between">
                 <span>{notice}</span>
                 <button
                   type="button"
                   onClick={() => setNotice(null)}
-                  className="text-[#71717A] hover:text-[#FAFAFA] text-xs"
+                  className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] text-xs"
                 >
                   Dismiss
                 </button>
@@ -554,14 +556,14 @@ export function PresetStyleManagerModal({
             </div>
           </div>
 
-          <div className="flex items-center justify-between px-4 py-2.5 border-t border-[#27272A] bg-[#121216] text-xs text-[#71717A]">
+          <div className="flex items-center justify-between px-4 py-2.5 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs text-[var(--ink-muted)]">
             <span>
               Duplicate style names are automatically incremented to prevent overwriting.
             </span>
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-1.5 text-xs font-medium bg-[#FAFAFA] text-[#09090B] hover:bg-[#E4E4E7]"
+              className="px-4 py-1.5 text-xs font-medium bg-[var(--accent-action)] text-[var(--accent-action-fg)] hover:opacity-90"
             >
               Done
             </button>

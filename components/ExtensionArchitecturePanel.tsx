@@ -76,7 +76,7 @@ export function ExtensionArchitecturePanel({
             </p>
           </div>
           <div className="text-xs font-mono text-[#71717A] tabular-nums">
-            CustomTextEditorProvider · Bundled FFmpeg · vscode.lm Tooling
+            CustomTextEditorProvider · On-Demand FFmpeg · vscode.lm Tooling
           </div>
         </div>
 
@@ -116,10 +116,10 @@ export function ExtensionArchitecturePanel({
               <Layers className="w-3.5 h-3.5" />
             </div>
             <div className="mt-2 text-sm font-medium text-[#FAFAFA]">
-              Bundled FFmpeg & FFprobe
+              On-Demand FFmpeg & FFprobe
             </div>
             <p className="mt-1 text-xs text-[#A1A1AA] leading-relaxed">
-              Remuxes MKV/AVI containers for Webview playback and extracts 8kHz PCM waveform peaks.
+              Detects existing FFmpeg on PATH or prompts to download binaries on first use — zero binary bloat in VSIX.
             </p>
           </button>
 
@@ -209,9 +209,9 @@ export function ExtensionArchitecturePanel({
             <span className="text-[#FAFAFA]">npm install &amp;&amp; npm run package</span>
             <span aria-hidden="true" className="text-[#52525B]">·</span>
             <span>
-              {config.ffmpegMode === 'ffmpeg-static'
-                ? 'Keeps ffmpeg-static & ffprobe-static binaries, excludes dev node_modules & src'
-                : 'Excludes all node_modules, src & maps for minimal VSIX'}
+              {config.ffmpegMode === 'on-demand-fetch'
+                ? 'Excludes node_modules, src & maps · checks & fetches FFmpeg on first use'
+                : 'Excludes node_modules, src & maps · expects system PATH FFmpeg'}
             </span>
           </div>
           <span className="font-mono text-[#71717A] tabular-nums">
@@ -246,7 +246,7 @@ export function ExtensionArchitecturePanel({
           </label>
 
           <label className="flex flex-col gap-1 text-xs">
-            <span className="text-[#A1A1AA]">FFmpeg Bundling</span>
+            <span className="text-[#A1A1AA]">FFmpeg Strategy</span>
             <select
               value={config.ffmpegMode}
               onChange={(e) =>
@@ -257,8 +257,8 @@ export function ExtensionArchitecturePanel({
               }
               className="px-2.5 py-1.5 bg-[#121216] border border-[#27272A] text-xs text-[#FAFAFA] focus:outline-none focus:border-[#FAFAFA]"
             >
-              <option value="ffmpeg-static">Bundled ffmpeg-static + ffprobe</option>
-              <option value="system-path">System PATH Binary</option>
+              <option value="on-demand-fetch">On-Demand Check & Auto-Fetch (Lean VSIX)</option>
+              <option value="system-path">System PATH Only (Manual)</option>
             </select>
           </label>
 

@@ -2,7 +2,7 @@ export interface ExtensionBlueprintConfig {
   extensionSlug: string;
   displayName: string;
   publisher: string;
-  ffmpegMode: 'ffmpeg-static' | 'system-path';
+  ffmpegMode: 'on-demand-fetch' | 'system-path';
   aiIntegration: 'vscode-lm-and-mcp' | 'vscode-lm-only';
   languages: {
     ass: boolean;
@@ -28,7 +28,7 @@ export const DEFAULT_EXTENSION_CONFIG: ExtensionBlueprintConfig = {
   extensionSlug: 'ass-karaoke-studio',
   displayName: 'SubStation Alpha & Subtitle Studio',
   publisher: 'broadcast-tools',
-  ffmpegMode: 'ffmpeg-static',
+  ffmpegMode: 'on-demand-fetch',
   aiIntegration: 'vscode-lm-and-mcp',
   languages: {
     ass: true,
@@ -44,13 +44,7 @@ export const DEFAULT_EXTENSION_CONFIG: ExtensionBlueprintConfig = {
 };
 
 export function generateExtensionFiles(cfg: ExtensionBlueprintConfig): GeneratedExtensionFile[] {
-  const pkgDeps: Record<string, string> =
-    cfg.ffmpegMode === 'ffmpeg-static'
-      ? {
-          'ffmpeg-static': '^5.2.0',
-          'ffprobe-static': '^3.1.0',
-        }
-      : {};
+  const pkgDeps: Record<string, string> = {};
 
   const enabledExts: string[] = [];
   if (cfg.supportedFormats.ass) enabledExts.push('ass', 'ssa');
@@ -228,6 +222,10 @@ export function generateExtensionFiles(cfg: ExtensionBlueprintConfig): Generated
             title: 'Subtitle Studio: Attach Video / Audio Media',
           },
           {
+            command: 'assStudio.setupFfmpeg',
+            title: 'Subtitle Studio: Check or Install FFmpeg Binaries',
+          },
+          {
             command: 'assStudio.openRawSplit',
             title: 'Subtitle Studio: Open Raw Text Side-by-Side for Inline Edit',
           },
@@ -247,10 +245,7 @@ export function generateExtensionFiles(cfg: ExtensionBlueprintConfig): Generated
       },
       scripts: {
         'vscode:prepublish': 'npm run build',
-        build:
-          cfg.ffmpegMode === 'ffmpeg-static'
-            ? 'esbuild src/extension.ts --bundle --platform=node --external:vscode --external:ffmpeg-static --external:ffprobe-static --outfile=dist/extension.js'
-            : 'esbuild src/extension.ts --bundle --platform=node --external:vscode --outfile=dist/extension.js',
+        build: 'esbuild src/extension.ts --bundle --platform=node --external:vscode --outfile=dist/extension.js',
         watch: 'npm run build -- --watch',
         package: 'npx @vscode/vsce package',
       },
@@ -375,8 +370,20 @@ export function activate(context: vscode.ExtensionContext): void {
         },
       });
       if (picked?.[0]) {
-        await mediaService.prepareMediaForWebview(picked[0].fsPath);
+        try {
+          await mediaService.prepareMediaForWebview(picked[0].fsPath);
+        } catch (err) {
+          vscode.window.showErrorMessage(
+            \`Media preparation failed: \${err instanceof Error ? err.message : String(err)}\`
+          );
+        }
       }
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('assStudio.setupFfmpeg', async () => {
+      await mediaService.checkOrSetupFfmpeg();
     })
   );
 
@@ -431,11 +438,11 @@ export function deactivate(): void {}
 import * as path from 'path';
 import * as cp from 'child_process';
 import * as fs from 'fs';
-${
-  cfg.ffmpegMode === 'ffmpeg-static'
-    ? `import ffmpegPath from 'ffmpeg-static';\nimport ffprobePath from 'ffprobe-static';`
-    : `const ffmpegPath = 'ffmpeg';\nconst ffprobePath = { path: 'ffprobe' };`
-}
+import * as https from 'https';
+
+const CUSTOM_FFMPEG_KEY = 'assStudio.customFfmpegPath';
+const CUSTOM_FFPROBE_KEY = 'assStudio.customFfprobePath';
+const ALLOW_AUTO_FETCH = ${cfg.ffmpegMode === 'on-demand-fetch' ? 'true' : 'false'};
 
 export interface MediaInspection {
   durationSec: number;
@@ -445,23 +452,338 @@ export interface MediaInspection {
   waveformPeaks: number[];
 }
 
+export interface ResolvedFfmpegBinaries {
+  ffmpeg: string;
+  ffprobe: string;
+  source: 'system' | 'cached' | 'custom';
+}
+
 export class FfmpegMediaService {
   private readonly cacheDir: string;
+  private readonly binDir: string;
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.cacheDir = path.join(context.globalStorageUri.fsPath, 'media-cache');
+    this.binDir = path.join(context.globalStorageUri.fsPath, 'bin');
     fs.mkdirSync(this.cacheDir, { recursive: true });
+    fs.mkdirSync(this.binDir, { recursive: true });
   }
 
-  private getBinaryPaths() {
-    return {
-      ffmpeg: ${cfg.ffmpegMode === 'ffmpeg-static' ? "ffmpegPath || 'ffmpeg'" : "'ffmpeg'"},
-      ffprobe: ${cfg.ffmpegMode === 'ffmpeg-static' ? "ffprobePath.path || 'ffprobe'" : "'ffprobe'"},
-    };
+  private exeName(base: 'ffmpeg' | 'ffprobe'): string {
+    return process.platform === 'win32' ? \`\${base}.exe\` : base;
   }
 
-  public async prepareMediaForWebview(filePath: string): Promise<MediaInspection> {
-    const { ffmpeg, ffprobe } = this.getBinaryPaths();
+  private async binaryWorks(binPath: string): Promise<boolean> {
+    if (!binPath) return false;
+    return new Promise((resolve) => {
+      cp.execFile(binPath, ['-version'], { timeout: 5000 }, (err) => {
+        resolve(!err);
+      });
+    });
+  }
+
+  public async findExistingBinaries(): Promise<ResolvedFfmpegBinaries | null> {
+    const customFfmpeg = this.context.globalState.get<string>(CUSTOM_FFMPEG_KEY);
+    const customFfprobe = this.context.globalState.get<string>(CUSTOM_FFPROBE_KEY);
+    if (customFfmpeg && customFfprobe && (await this.binaryWorks(customFfmpeg)) && (await this.binaryWorks(customFfprobe))) {
+      return { ffmpeg: customFfmpeg, ffprobe: customFfprobe, source: 'custom' };
+    }
+
+    const cachedFfmpeg = path.join(this.binDir, this.exeName('ffmpeg'));
+    const cachedFfprobe = path.join(this.binDir, this.exeName('ffprobe'));
+    if (fs.existsSync(cachedFfmpeg) && fs.existsSync(cachedFfprobe)) {
+      if ((await this.binaryWorks(cachedFfmpeg)) && (await this.binaryWorks(cachedFfprobe))) {
+        return { ffmpeg: cachedFfmpeg, ffprobe: cachedFfprobe, source: 'cached' };
+      }
+    }
+
+    const candidates: Array<{ ffmpeg: string; ffprobe: string }> = [
+      { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe' },
+    ];
+    if (process.platform === 'darwin' || process.platform === 'linux') {
+      for (const dir of ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']) {
+        candidates.push({
+          ffmpeg: path.join(dir, 'ffmpeg'),
+          ffprobe: path.join(dir, 'ffprobe'),
+        });
+      }
+    } else if (process.platform === 'win32') {
+      const winDirs = [
+        'C:\\\\ffmpeg\\\\bin',
+        path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Links'),
+        path.join(process.env.USERPROFILE || '', 'scoop', 'shims'),
+      ];
+      for (const dir of winDirs) {
+        if (dir) {
+          candidates.push({
+            ffmpeg: path.join(dir, 'ffmpeg.exe'),
+            ffprobe: path.join(dir, 'ffprobe.exe'),
+          });
+        }
+      }
+    }
+
+    for (const c of candidates) {
+      if ((await this.binaryWorks(c.ffmpeg)) && (await this.binaryWorks(c.ffprobe))) {
+        return { ffmpeg: c.ffmpeg, ffprobe: c.ffprobe, source: 'system' };
+      }
+    }
+    return null;
+  }
+
+  public async checkOrSetupFfmpeg(): Promise<void> {
+    const existing = await this.findExistingBinaries();
+    if (existing) {
+      vscode.window.showInformationMessage(
+        \`FFmpeg & FFprobe ready (\${existing.source}): \${existing.ffmpeg}\`
+      );
+      return;
+    }
+    const resolved = await this.ensureBinaries(true);
+    if (resolved) {
+      vscode.window.showInformationMessage(
+        \`FFmpeg & FFprobe installed to \${resolved.ffmpeg}\`
+      );
+    }
+  }
+
+  public async ensureBinaries(interactive = true): Promise<ResolvedFfmpegBinaries | null> {
+    const existing = await this.findExistingBinaries();
+    if (existing) return existing;
+    if (!interactive) return null;
+
+    if (!ALLOW_AUTO_FETCH) {
+      const choice = await vscode.window.showWarningMessage(
+        'FFmpeg and FFprobe were not detected on your system PATH. Locate existing binaries to load MKV media and waveforms.',
+        'Locate FFmpeg Binary...',
+        'Cancel'
+      );
+      if (choice === 'Locate FFmpeg Binary...') {
+        return this.promptLocateBinaries();
+      }
+      return null;
+    }
+
+    const choice = await vscode.window.showWarningMessage(
+      'FFmpeg & FFprobe were not found on your system. Download standalone binaries into VS Code storage on first use, or locate an existing install?',
+      'Download & Install FFmpeg',
+      'Locate Binary...',
+      'Cancel'
+    );
+
+    if (choice === 'Download & Install FFmpeg') {
+      await this.downloadAndInstallBinaries();
+      return this.findExistingBinaries();
+    }
+    if (choice === 'Locate Binary...') {
+      return this.promptLocateBinaries();
+    }
+    return null;
+  }
+
+  private async promptLocateBinaries(): Promise<ResolvedFfmpegBinaries | null> {
+    const picked = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      title: 'Select ffmpeg executable',
+      filters: process.platform === 'win32' ? { Executable: ['exe'] } : undefined,
+    });
+    if (!picked?.[0]) return null;
+
+    const ffmpegBin = picked[0].fsPath;
+    const siblingProbe = path.join(path.dirname(ffmpegBin), this.exeName('ffprobe'));
+    let ffprobeBin = (await this.binaryWorks(siblingProbe)) ? siblingProbe : 'ffprobe';
+    if (!(await this.binaryWorks(ffprobeBin))) {
+      const pickedProbe = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        title: 'Select ffprobe executable',
+        filters: process.platform === 'win32' ? { Executable: ['exe'] } : undefined,
+      });
+      if (!pickedProbe?.[0]) return null;
+      ffprobeBin = pickedProbe[0].fsPath;
+    }
+
+    if (!(await this.binaryWorks(ffmpegBin)) || !(await this.binaryWorks(ffprobeBin))) {
+      vscode.window.showErrorMessage('Selected binaries could not be executed with -version.');
+      return null;
+    }
+
+    await this.context.globalState.update(CUSTOM_FFMPEG_KEY, ffmpegBin);
+    await this.context.globalState.update(CUSTOM_FFPROBE_KEY, ffprobeBin);
+    return { ffmpeg: ffmpegBin, ffprobe: ffprobeBin, source: 'custom' };
+  }
+
+  private async downloadAndInstallBinaries(): Promise<void> {
+    await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: 'Subtitle Studio: Downloading FFmpeg & FFprobe',
+        cancellable: true,
+      },
+      async (progress, token) => {
+        const tmpDir = path.join(this.binDir, \`tmp-\${Date.now()}\`);
+        fs.mkdirSync(tmpDir, { recursive: true });
+        try {
+          if (process.platform === 'darwin') {
+            progress.report({ message: 'Downloading macOS FFmpeg archive...', increment: 10 });
+            const ffmpegZip = path.join(tmpDir, 'ffmpeg.zip');
+            await this.downloadFile('https://evermeet.cx/ffmpeg/getrelease/zip', ffmpegZip, token, (pct) => {
+              progress.report({ message: \`Downloading ffmpeg (\${pct}%)...\`, increment: 0 });
+            });
+            await this.extractArchive(ffmpegZip, this.binDir);
+
+            progress.report({ message: 'Downloading macOS FFprobe archive...', increment: 40 });
+            const ffprobeZip = path.join(tmpDir, 'ffprobe.zip');
+            await this.downloadFile('https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip', ffprobeZip, token, (pct) => {
+              progress.report({ message: \`Downloading ffprobe (\${pct}%)...\`, increment: 0 });
+            });
+            await this.extractArchive(ffprobeZip, this.binDir);
+
+            fs.chmodSync(path.join(this.binDir, 'ffmpeg'), 0o755);
+            fs.chmodSync(path.join(this.binDir, 'ffprobe'), 0o755);
+          } else {
+            const isWin = process.platform === 'win32';
+            const archTag = process.arch === 'arm64' ? 'linuxarm64' : 'linux64';
+            const url = isWin
+              ? 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip'
+              : \`https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-\${archTag}-gpl.tar.xz\`;
+            const archivePath = path.join(tmpDir, isWin ? 'ffmpeg.zip' : 'ffmpeg.tar.xz');
+
+            progress.report({ message: 'Connecting to FFmpeg release server...', increment: 5 });
+            await this.downloadFile(url, archivePath, token, (pct) => {
+              progress.report({ message: \`Downloading FFmpeg bundle (\${pct}%)...\`, increment: 0 });
+            });
+
+            if (token.isCancellationRequested) return;
+            progress.report({ message: 'Extracting ffmpeg & ffprobe binaries...', increment: 70 });
+            await this.extractArchive(archivePath, tmpDir);
+
+            const ffmpegSrc = this.findFileRecursive(tmpDir, this.exeName('ffmpeg'));
+            const ffprobeSrc = this.findFileRecursive(tmpDir, this.exeName('ffprobe'));
+            if (!ffmpegSrc || !ffprobeSrc) {
+              throw new Error('Downloaded archive did not contain ffmpeg and ffprobe binaries.');
+            }
+
+            const ffmpegDest = path.join(this.binDir, this.exeName('ffmpeg'));
+            const ffprobeDest = path.join(this.binDir, this.exeName('ffprobe'));
+            fs.copyFileSync(ffmpegSrc, ffmpegDest);
+            fs.copyFileSync(ffprobeSrc, ffprobeDest);
+            if (!isWin) {
+              fs.chmodSync(ffmpegDest, 0o755);
+              fs.chmodSync(ffprobeDest, 0o755);
+            }
+          }
+          progress.report({ message: 'FFmpeg & FFprobe ready.', increment: 100 });
+        } finally {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }
+    );
+  }
+
+  private downloadFile(
+    url: string,
+    destPath: string,
+    token: vscode.CancellationToken,
+    onPercent: (pct: number) => void,
+    redirectsLeft = 6
+  ): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (token.isCancellationRequested) {
+        reject(new Error('Download cancelled by user.'));
+        return;
+      }
+      const req = https.get(url, { headers: { 'User-Agent': 'vscode-ass-karaoke-studio' } }, (res) => {
+        const status = res.statusCode ?? 0;
+        if ([301, 302, 303, 307, 308].includes(status) && res.headers.location && redirectsLeft > 0) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, url).toString();
+          this.downloadFile(nextUrl, destPath, token, onPercent, redirectsLeft - 1).then(resolve, reject);
+          return;
+        }
+        if (status !== 200) {
+          res.resume();
+          reject(new Error(\`HTTP \${status} while downloading FFmpeg.\`));
+          return;
+        }
+
+        const total = Number(res.headers['content-length'] || 0);
+        let received = 0;
+        let lastPct = -1;
+        const out = fs.createWriteStream(destPath);
+        const cancelSub = token.onCancellationRequested(() => {
+          req.destroy();
+          out.close();
+          reject(new Error('Download cancelled by user.'));
+        });
+
+        res.on('data', (chunk: Buffer) => {
+          received += chunk.length;
+          if (total > 0) {
+            const pct = Math.min(100, Math.round((received / total) * 100));
+            if (pct !== lastPct && pct % 5 === 0) {
+              lastPct = pct;
+              onPercent(pct);
+            }
+          }
+        });
+        res.pipe(out);
+        out.on('finish', () => {
+          cancelSub.dispose();
+          out.close(() => resolve());
+        });
+        out.on('error', (err) => {
+          cancelSub.dispose();
+          reject(err);
+        });
+      });
+      req.on('error', reject);
+    });
+  }
+
+  private async extractArchive(archivePath: string, destDir: string): Promise<void> {
+    if (process.platform === 'darwin') {
+      try {
+        await this.execProcess('ditto', ['-xk', archivePath, destDir]);
+      } catch {
+        await this.execProcess('unzip', ['-o', archivePath, '-d', destDir]);
+      }
+      return;
+    }
+    if (process.platform === 'win32') {
+      try {
+        await this.execProcess('tar', ['-xf', archivePath, '-C', destDir]);
+      } catch {
+        await this.execProcess('powershell', [
+          '-NoProfile',
+          '-Command',
+          \`Expand-Archive -Path '\${archivePath.replace(/'/g, "''")}' -DestinationPath '\${destDir.replace(/'/g, "''")}' -Force\`,
+        ]);
+      }
+      return;
+    }
+    await this.execProcess('tar', ['-xJf', archivePath, '-C', destDir]);
+  }
+
+  private findFileRecursive(rootDir: string, targetName: string): string | null {
+    const entries = fs.readdirSync(rootDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(rootDir, entry.name);
+      if (entry.isFile() && entry.name.toLowerCase() === targetName.toLowerCase()) {
+        return fullPath;
+      }
+      if (entry.isDirectory()) {
+        const nested = this.findFileRecursive(fullPath, targetName);
+        if (nested) return nested;
+      }
+    }
+    return null;
+  }
+
+  public async prepareMediaForWebview(filePath: string): Promise<MediaInspection | null> {
+    const bins = await this.ensureBinaries(true);
+    if (!bins) return null;
+
+    const { ffmpeg, ffprobe } = bins;
     const probeJson = await this.execProcess(ffprobe, [
       '-v', 'quiet',
       '-print_format', 'json',
@@ -666,13 +988,20 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
           filters: { Media: ['mkv', 'mp4', 'webm', 'flac', 'mp3', 'wav', 'aac'] },
         });
         if (picked?.[0]) {
-          const info = await this.mediaService.prepareMediaForWebview(picked[0].fsPath);
-          webviewPanel.webview.postMessage({
-            type: 'mediaLoaded',
-            mediaUri: webviewPanel.webview.asWebviewUri(vscode.Uri.file(info.playableUri)).toString(),
-            waveformPeaks: info.waveformPeaks,
-            durationSec: info.durationSec,
-          });
+          try {
+            const info = await this.mediaService.prepareMediaForWebview(picked[0].fsPath);
+            if (!info) return;
+            webviewPanel.webview.postMessage({
+              type: 'mediaLoaded',
+              mediaUri: webviewPanel.webview.asWebviewUri(vscode.Uri.file(info.playableUri)).toString(),
+              waveformPeaks: info.waveformPeaks,
+              durationSec: info.durationSec,
+            });
+          } catch (err) {
+            vscode.window.showErrorMessage(
+              \`Could not load media: \${err instanceof Error ? err.message : String(err)}\`
+            );
+          }
         }
       }
     });
@@ -1880,7 +2209,7 @@ vscode.postMessage({ type: 'ready' });`;
     {
       path: 'src/ffmpegService.ts',
       language: 'typescript',
-      purpose: 'Bundled FFmpeg/FFprobe Sidecar for MKV Remuxing & PCM Waveform Peaks',
+      purpose: 'On-Demand FFmpeg/FFprobe Detection, Auto-Fetch Installer & MKV/Waveform Pipeline',
       content: ffmpegServiceTs,
     },
     {
@@ -1921,36 +2250,8 @@ vscode.postMessage({ type: 'ready' });`;
     });
   }
 
-  const vscodeIgnore =
-    cfg.ffmpegMode === 'ffmpeg-static'
-      ? `# Optimize VSIX size: ship only bundled dist/, webview/, grammars, and FFmpeg binaries
-.vscode/**
-.vscode-test/**
-src/**
-test/**
-tests/**
-**/*.ts
-**/*.map
-tsconfig.json
-.eslintrc*
-eslint.config.*
-esbuild.*
-.gitignore
-.git/**
-*.vsix
-*.log
-.DS_Store
-
-# Exclude devDependencies and unrelated node_modules while keeping FFmpeg/FFprobe binaries
-node_modules/*
-!node_modules/ffmpeg-static
-!node_modules/ffmpeg-static/**
-!node_modules/ffprobe-static
-!node_modules/ffprobe-static/**
-node_modules/ffmpeg-static/*.md
-node_modules/ffprobe-static/*.md
-`
-      : `# Optimize VSIX size: system PATH FFmpeg mode ships zero node_modules
+  const vscodeIgnore = `# Optimize VSIX size: ship only bundled dist/, webview/, grammars, and manifest
+# FFmpeg & FFprobe are checked on system PATH or fetched on first use (never bundled in VSIX)
 .vscode/**
 .vscode-test/**
 src/**
@@ -1974,10 +2275,7 @@ node_modules/**
     {
       path: '.vscodeignore',
       language: 'ignore',
-      purpose:
-        cfg.ffmpegMode === 'ffmpeg-static'
-          ? 'VSIX Packaging Rules (Excludes Dev Packages, Keeps FFmpeg Binaries)'
-          : 'VSIX Packaging Rules (Excludes All node_modules & Dev Sources)',
+      purpose: 'VSIX Packaging Rules (Excludes node_modules, TypeScript Sources & Maps)',
       content: vscodeIgnore,
     },
     {

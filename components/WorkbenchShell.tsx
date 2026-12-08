@@ -495,10 +495,10 @@ export function WorkbenchShell() {
         >
           <div>
             <h3 className="text-sm font-medium text-[#FAFAFA]">
-              01. Open Any Media with Bundled FFmpeg
+              01. On-Demand FFmpeg &amp; FFprobe Sidecar
             </h3>
             <p className="mt-1.5 leading-relaxed">
-              The generated VS Code extension bundles ffmpeg-static and ffprobe-static to remux MKV/AVI containers into fast-start streams and extract PCM amplitude buckets directly for the top-right waveform tracker.
+              On first media load, the exported VS Code extension checks system PATH and local storage for FFmpeg/FFprobe, prompting to download if missing—keeping the VSIX lean while remuxing MKV/AVI containers and extracting PCM waveform peaks.
             </p>
           </div>
           <div>

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import JSZip from 'jszip';
+import { JASSUB_ASSET_PATHS } from '@/lib/jassub-assets';
 import { Download, Sun, Moon, Rows2, TerminalSquare, X, Trash2 } from 'lucide-react';
 import {
   AssDialogueLine,
@@ -19,6 +20,7 @@ import {
   ExtensionBlueprintConfig,
   generateExtensionFiles,
 } from '@/lib/vscode-extension-generator';
+import type { MatroskaWebCodecsPlayer } from '@/lib/matroska-webcodecs-player';
 import { applyWorkbenchTheme, useWorkbenchTheme } from '@/lib/theme-store';
 import { VideoMonitorPane } from './VideoMonitorPane';
 import { AudioWaveformPane } from './AudioWaveformPane';
@@ -47,6 +49,13 @@ export function WorkbenchShell() {
   const [selectedLineId, setSelectedLineId] = useState<string | null>('line-1');
 
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
+  const [playbackEngine, setPlaybackEngine] = useState<'ffmpeg' | 'mediabunny'>('ffmpeg');
+  const [mediabunnyFile, setMediabunnyFile] = useState<File | null>(null);
+  const [decodedVideoDimensions, setDecodedVideoDimensions] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
+  const [webCodecsPlayerReady, setWebCodecsPlayerReady] = useState(false);
   const [mediaName, setMediaName] = useState<string>('Built-in Demo Karaoke (16.0s)');
   const [durationMs, setDurationMs] = useState<number>(DEMO_DURATION_MS);
   const [currentTimeMs, setCurrentTimeMs] = useState<number>(850);
@@ -81,6 +90,9 @@ export function WorkbenchShell() {
   const testbenchGridRef = useRef<HTMLDivElement | null>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const decodedVideoCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const webCodecsPlayerRef = useRef<MatroskaWebCodecsPlayer | null>(null);
+  const currentTimeMsRef = useRef(currentTimeMs);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const lastFrameTsRef = useRef<number | null>(null);
   const lastSynthBeatRef = useRef<number>(-1);
@@ -138,6 +150,14 @@ export function WorkbenchShell() {
 
   // Playback loop for both Demo Clip and uploaded HTML5 Media
   useEffect(() => {
+    currentTimeMsRef.current = currentTimeMs;
+  }, [currentTimeMs]);
+
+  useEffect(() => {
+    if (playbackEngine === 'mediabunny') {
+      lastFrameTsRef.current = null;
+      return;
+    }
     if (!isPlaying) {
       lastFrameTsRef.current = null;
       return;
@@ -205,18 +225,146 @@ export function WorkbenchShell() {
         videoEl.pause();
       }
     };
-  }, [isPlaying, mediaUrl, playbackRate, durationMs, triggerDemoPulse]);
+  }, [isPlaying, mediaUrl, playbackEngine, playbackRate, durationMs, triggerDemoPulse]);
+
+  useEffect(() => {
+    if (playbackEngine !== 'mediabunny' || !mediabunnyFile) {
+      webCodecsPlayerRef.current?.close();
+      webCodecsPlayerRef.current = null;
+      return;
+    }
+    const canvas = decodedVideoCanvasRef.current;
+    if (!canvas) return;
+
+    let cancelled = false;
+    let openedPlayer: MatroskaWebCodecsPlayer | null = null;
+    void import('@/lib/matroska-webcodecs-player')
+      .then(({ MatroskaWebCodecsPlayer }) =>
+        cancelled
+          ? null
+          : MatroskaWebCodecsPlayer.open(mediabunnyFile, canvas, {
+      onTime: (timeSeconds) => {
+        const timeMs = Math.round(timeSeconds * 1000);
+        const stopTarget = playLineStopMsRef.current;
+        if (stopTarget !== null && timeMs >= stopTarget) {
+          playLineStopMsRef.current = null;
+          webCodecsPlayerRef.current?.pause();
+          setCurrentTimeMs(stopTarget);
+          setIsPlayingLine(false);
+          setIsPlaying(false);
+          return;
+        }
+        setCurrentTimeMs(timeMs);
+      },
+      onMetadata: (metadata) => {
+        setDurationMs(Math.round(metadata.durationSeconds * 1000));
+        setDecodedVideoDimensions({ width: metadata.width, height: metadata.height });
+        setMediaName(
+          `${mediabunnyFile.name} · WebCodecs (${metadata.codec})` +
+            (metadata.audioAvailable ? '' : ' · no supported audio')
+        );
+      },
+      onWaveformPeaks: setUploadedPeaks,
+      onAudioError: (error) => {
+        console.warn('Mediabunny audio playback:', error);
+        setMediaName((name) =>
+          name.includes('audio unavailable') ? name : `${name} · audio unavailable`
+        );
+      },
+      onError: (error) => {
+        setIsPlaying(false);
+        setIsPlayingLine(false);
+        setMediaError({
+          title: 'Mediabunny WebCodecs playback failed',
+          detail: error.message,
+          canFallback: Boolean(lastUploadedFileRef.current),
+        });
+      },
+      onEnded: () => {
+        playLineStopMsRef.current = null;
+        setIsPlayingLine(false);
+        setIsPlaying(false);
+      },
+        })
+      )
+      .then(async (player) => {
+        if (!player) return;
+        if (cancelled) {
+          player.close();
+          return;
+        }
+        openedPlayer = player;
+        webCodecsPlayerRef.current = player;
+        await player.seek(currentTimeMsRef.current / 1000);
+        if (!cancelled) setWebCodecsPlayerReady(true);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        openedPlayer?.close();
+        if (webCodecsPlayerRef.current === openedPlayer) {
+          webCodecsPlayerRef.current = null;
+        }
+        setWebCodecsPlayerReady(false);
+        setIsPlaying(false);
+        setMediaError({
+          title: 'Could not open MKV with Mediabunny + WebCodecs',
+          detail: error instanceof Error ? error.message : String(error),
+          canFallback: Boolean(lastUploadedFileRef.current),
+        });
+      });
+
+    return () => {
+      cancelled = true;
+      openedPlayer?.close();
+      if (webCodecsPlayerRef.current === openedPlayer) {
+        webCodecsPlayerRef.current = null;
+      }
+    };
+  }, [mediabunnyFile, playbackEngine]);
+
+  useEffect(() => {
+    if (playbackEngine !== 'mediabunny' || !webCodecsPlayerReady) return;
+    const player = webCodecsPlayerRef.current;
+    if (!player) return;
+    if (isPlaying) {
+      void player.play().catch((error: unknown) => {
+        setIsPlaying(false);
+        setMediaError({
+          title: 'Mediabunny playback could not start',
+          detail: error instanceof Error ? error.message : String(error),
+          canFallback: true,
+        });
+      });
+    } else {
+      player.pause();
+    }
+  }, [isPlaying, playbackEngine, webCodecsPlayerReady]);
+
+  useEffect(() => {
+    if (playbackEngine === 'mediabunny' && webCodecsPlayerReady) {
+      webCodecsPlayerRef.current?.setPlaybackRate(playbackRate);
+    }
+  }, [playbackEngine, playbackRate, webCodecsPlayerReady]);
 
   const seekPlayheadInternal = useCallback(
     (ms: number) => {
       const clamped = Math.max(0, Math.min(durationMs, ms));
       setCurrentTimeMs(clamped);
       lastSynthBeatRef.current = Math.floor(clamped / 500);
-      if (mediaUrl && videoRef.current) {
+      if (playbackEngine === 'mediabunny' && webCodecsPlayerRef.current) {
+        void webCodecsPlayerRef.current.seek(clamped / 1000).catch((error: unknown) => {
+          if (error instanceof DOMException && error.name === 'AbortError') return;
+          setMediaError({
+            title: 'Mediabunny seek failed',
+            detail: error instanceof Error ? error.message : String(error),
+            canFallback: true,
+          });
+        });
+      } else if (mediaUrl && videoRef.current) {
         videoRef.current.currentTime = clamped / 1000;
       }
     },
-    [durationMs, mediaUrl]
+    [durationMs, mediaUrl, playbackEngine]
   );
 
   const handleSeek = useCallback(
@@ -374,6 +522,9 @@ export function WorkbenchShell() {
     data: MediaPrepResponse
   ) => {
     setMediaError(null);
+    setWebCodecsPlayerReady(false);
+    setMediabunnyFile(null);
+    setDecodedVideoDimensions(null);
     lastPreparedMetaRef.current = {
       hash: data.hash,
       videoCodec: data.videoCodec,
@@ -538,6 +689,10 @@ export function WorkbenchShell() {
   const handleTranscodeFallback = async () => {
     const file = lastUploadedFileRef.current;
     if (!file || isTranscoding) return;
+    setPlaybackEngine('ffmpeg');
+    setWebCodecsPlayerReady(false);
+    setMediabunnyFile(null);
+    setDecodedVideoDimensions(null);
     setIsTranscoding(true);
     setMediaError(null);
     setIsPlaying(false);
@@ -594,7 +749,10 @@ export function WorkbenchShell() {
     }
   };
 
-  const handleUploadMedia = async (file: File) => {
+  const loadMediaWithEngine = async (
+    file: File,
+    engine: 'ffmpeg' | 'mediabunny'
+  ) => {
     if (mediaUrl?.startsWith('blob:')) URL.revokeObjectURL(mediaUrl);
     lastUploadedFileRef.current = file;
     lastPreparedMetaRef.current = null;
@@ -603,8 +761,36 @@ export function WorkbenchShell() {
     setIsPlaying(false);
     setCurrentTimeMs(0);
     setVideoFps(24);
+    setUploadedPeaks(null);
+    setMediaUrl(null);
+    setMediabunnyFile(null);
+    setWebCodecsPlayerReady(false);
+    setDecodedVideoDimensions(null);
 
     const ext = file.name.toLowerCase();
+    if (engine === 'mediabunny') {
+      if (!ext.endsWith('.mkv')) {
+        setMediaName(`${file.name} · Mediabunny requires an MKV file`);
+        setMediaError({
+          title: 'Mediabunny mode currently supports Matroska (.mkv) files',
+          detail: 'Switch to the FFmpeg/browser path to load this file type.',
+          canFallback: false,
+        });
+        return;
+      }
+      appendFfmpegLogs([
+        {
+          stage: 'client-mediabunny',
+          detail: `Loading "${file.name}" with Mediabunny range-based Matroska demuxing and WebCodecs`,
+          level: 'info',
+        },
+      ]);
+      setMediaName(`${file.name} · Opening with Mediabunny + WebCodecs...`);
+      setUploadedPeaks(new Array(520).fill(0));
+      setMediabunnyFile(file);
+      return;
+    }
+
     const needsFfmpegContainer =
       ext.endsWith('.mkv') ||
       ext.endsWith('.avi') ||
@@ -663,6 +849,16 @@ export function WorkbenchShell() {
     }
   };
 
+  const handleUploadMedia = (file: File) => loadMediaWithEngine(file, playbackEngine);
+
+  const handlePlaybackEngineChange = (engine: 'ffmpeg' | 'mediabunny') => {
+    if (engine === playbackEngine) return;
+    setPlaybackEngine(engine);
+    setWebCodecsPlayerReady(false);
+    const file = lastUploadedFileRef.current;
+    if (file) void loadMediaWithEngine(file, engine);
+  };
+
   const handleMediaError = (err: { code?: number; message: string }) => {
     const file = lastUploadedFileRef.current;
     const meta = lastPreparedMetaRef.current;
@@ -693,6 +889,9 @@ export function WorkbenchShell() {
     setIsTranscoding(false);
     setIsPlaying(false);
     setMediaUrl(null);
+    setMediabunnyFile(null);
+    setWebCodecsPlayerReady(false);
+    setDecodedVideoDimensions(null);
     setMediaName('Built-in Demo Karaoke (16.0s)');
     setDurationMs(DEMO_DURATION_MS);
     setVideoFps(24);
@@ -787,22 +986,13 @@ export function WorkbenchShell() {
     for (const f of files) {
       zip.file(f.path, f.content);
     }
-    const octopusAssets = [
-      'subtitles-octopus.js',
-      'subtitles-octopus-worker.js',
-      'subtitles-octopus-worker.wasm',
-      'fallback.ttf',
-    ];
     await Promise.all(
-      octopusAssets.map(async (assetName) => {
-        try {
-          const res = await fetch(`/subtitles-octopus/${assetName}`);
-          if (res.ok) {
-            zip.file(`webview/subtitles-octopus/${assetName}`, await res.arrayBuffer());
-          }
-        } catch {
-          // ignore if offline
+      JASSUB_ASSET_PATHS.map(async (assetName) => {
+        const res = await fetch(`/jassub/${assetName}`);
+        if (!res.ok) {
+          throw new Error(`Failed to load JASSUB asset ${assetName}: ${res.status}`);
         }
+        zip.file(`webview/jassub/${assetName}`, await res.arrayBuffer());
       })
     );
     const blob = await zip.generateAsync({ type: 'blob' });
@@ -910,6 +1100,10 @@ export function WorkbenchShell() {
           isPlaying={isPlaying}
           playbackRate={playbackRate}
           mediaUrl={mediaUrl}
+          playbackEngine={playbackEngine}
+          mediabunnyFile={mediabunnyFile}
+          decodedVideoCanvasRef={decodedVideoCanvasRef}
+          decodedVideoDimensions={decodedVideoDimensions}
           mediaName={mediaName}
           hasLines={assDoc.events.length > 0}
           isPlayingLine={isPlayingLine}
@@ -928,6 +1122,7 @@ export function WorkbenchShell() {
           onNextLine={() => handleStepLine(1)}
           onSeek={handleSeek}
           onRateChange={setPlaybackRate}
+          onPlaybackEngineChange={handlePlaybackEngineChange}
           onUploadMedia={handleUploadMedia}
           onResetDemoMedia={handleResetDemoMedia}
           onTranscodeFallback={handleTranscodeFallback}

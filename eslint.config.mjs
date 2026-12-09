@@ -8,7 +8,7 @@ const __dirname = path.dirname(__filename);
 
 export default defineConfig([
     {
-        ignores: [".next-dev/**", ".next/**", "public/subtitles-octopus/**"],
+        ignores: [".next-dev/**", ".next/**", "public/jassub/**"],
     },
     {
         extends: [...next],

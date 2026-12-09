@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type JASSUB from 'jassub';
 import {
   Play,
   Pause,
@@ -25,68 +26,43 @@ import {
   formatMsToBroadcastTimecode,
 } from '@/lib/ass-parser';
 
-interface SubtitlesOctopusInstance {
-  resize: (width?: number, height?: number, top?: number, left?: number) => void;
-  setCurrentTime: (currentTimeSec: number) => void;
-  setTrack: (content: string) => void;
-  setIsPaused: (isPaused: boolean, currentTimeSec: number) => void;
-  setRate: (rate: number) => void;
-  dispose: () => void;
-}
+type JassubWindow = Window & { JASSUB?: typeof JASSUB };
 
-interface SubtitlesOctopusConstructor {
-  new (options: {
-    canvas: HTMLCanvasElement;
-    subContent?: string;
-    availableFonts?: Record<string, string>;
-    fallbackFont?: string;
-    workerUrl?: string;
-    targetFps?: number;
-    prescaleFactor?: number;
-    onReady?: () => void;
-    onError?: (err: unknown) => void;
-  }): SubtitlesOctopusInstance;
-}
+let jassubScriptPromise: Promise<typeof JASSUB> | null = null;
 
-let octopusScriptPromise: Promise<SubtitlesOctopusConstructor> | null = null;
-
-function loadSubtitlesOctopusScript(): Promise<SubtitlesOctopusConstructor> {
+function loadJassubScript(): Promise<typeof JASSUB> {
   if (typeof window === 'undefined') {
-    return Promise.reject(new Error('SubtitlesOctopus requires a browser environment'));
+    return Promise.reject(new Error('JASSUB requires a browser environment'));
   }
-  const win = window as unknown as { SubtitlesOctopus?: SubtitlesOctopusConstructor };
-  if (win.SubtitlesOctopus) {
-    return Promise.resolve(win.SubtitlesOctopus);
+  const win = window as JassubWindow;
+  if (win.JASSUB) {
+    return Promise.resolve(win.JASSUB);
   }
-  if (!octopusScriptPromise) {
-    octopusScriptPromise = new Promise<SubtitlesOctopusConstructor>((resolve, reject) => {
-      const existing = document.querySelector<HTMLScriptElement>('script[data-subtitles-octopus="1"]');
-      if (existing && win.SubtitlesOctopus) {
-        resolve(win.SubtitlesOctopus);
-        return;
-      }
+  if (!jassubScriptPromise) {
+    jassubScriptPromise = new Promise<typeof JASSUB>((resolve, reject) => {
+      const existing = document.querySelector<HTMLScriptElement>('script[data-jassub="1"]');
       const script = existing ?? document.createElement('script');
-      script.src = '/subtitles-octopus/subtitles-octopus.js';
-      script.async = true;
-      script.dataset.subtitlesOctopus = '1';
+      script.type = 'module';
+      script.src = '/jassub/jassub.js';
+      script.dataset.jassub = '1';
       script.onload = () => {
-        if (win.SubtitlesOctopus) {
-          resolve(win.SubtitlesOctopus);
+        if (win.JASSUB) {
+          resolve(win.JASSUB);
         } else {
-          octopusScriptPromise = null;
-          reject(new Error('SubtitlesOctopus global not found after script load'));
+          jassubScriptPromise = null;
+          reject(new Error('JASSUB global not found after module load'));
         }
       };
       script.onerror = () => {
-        octopusScriptPromise = null;
-        reject(new Error('Failed to load /subtitles-octopus/subtitles-octopus.js'));
+        jassubScriptPromise = null;
+        reject(new Error('Failed to load /jassub/jassub.js'));
       };
       if (!existing) {
         document.head.appendChild(script);
       }
     });
   }
-  return octopusScriptPromise;
+  return jassubScriptPromise;
 }
 
 interface VideoMonitorPaneProps {
@@ -99,6 +75,10 @@ interface VideoMonitorPaneProps {
   isPlaying: boolean;
   playbackRate: number;
   mediaUrl: string | null;
+  playbackEngine: 'ffmpeg' | 'mediabunny';
+  mediabunnyFile: File | null;
+  decodedVideoCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  decodedVideoDimensions: { width: number; height: number } | null;
   mediaName: string;
   hasLines?: boolean;
   isPlayingLine?: boolean;
@@ -113,6 +93,7 @@ interface VideoMonitorPaneProps {
   onNextLine?: () => void;
   onSeek: (ms: number) => void;
   onRateChange: (rate: number) => void;
+  onPlaybackEngineChange: (engine: 'ffmpeg' | 'mediabunny') => void;
   onUploadMedia: (file: File) => void;
   onResetDemoMedia: () => void;
   onTranscodeFallback?: () => void;
@@ -130,6 +111,10 @@ export function VideoMonitorPane({
   isPlaying,
   playbackRate,
   mediaUrl,
+  playbackEngine,
+  mediabunnyFile,
+  decodedVideoCanvasRef,
+  decodedVideoDimensions,
   mediaName,
   hasLines = lines.length > 0,
   isPlayingLine = false,
@@ -144,6 +129,7 @@ export function VideoMonitorPane({
   onNextLine,
   onSeek,
   onRateChange,
+  onPlaybackEngineChange,
   onUploadMedia,
   onResetDemoMedia,
   onTranscodeFallback,
@@ -153,26 +139,27 @@ export function VideoMonitorPane({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const demoCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const assCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const octopusRef = useRef<SubtitlesOctopusInstance | null>(null);
-  const octopusReadyRef = useRef<boolean>(false);
+  const jassubRef = useRef<JASSUB | null>(null);
+  const jassubReadyRef = useRef(false);
+  const jassubTrackRef = useRef<string | null>(null);
+  const jassubSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const sourceDimensionsRef = useRef({ width: 1920, height: 1080 });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hasMediabunnyMedia = playbackEngine === 'mediabunny' && Boolean(mediabunnyFile);
+  const hasMedia = Boolean(mediaUrl || hasMediabunnyMedia);
 
   const currentTimeMsRef = useRef(currentTimeMs);
-  const isPlayingRef = useRef(isPlaying);
-  const playbackRateRef = useRef(playbackRate);
   const assContentRef = useRef(assContent);
-  const lastOctopusTimeSyncRef = useRef<number>(0);
+  const lastJassubTimeSyncRef = useRef<number>(0);
 
   useEffect(() => {
     currentTimeMsRef.current = currentTimeMs;
-    isPlayingRef.current = isPlaying;
-    playbackRateRef.current = playbackRate;
     assContentRef.current = assContent;
-  }, [currentTimeMs, isPlaying, playbackRate, assContent]);
+  }, [currentTimeMs, assContent]);
 
   const [editingFrame, setEditingFrame] = useState(false);
   const [frameDraft, setFrameDraft] = useState('');
-  const [octopusMode, setOctopusMode] = useState<'loading' | 'ready' | 'fallback'>('loading');
+  const [jassubMode, setJassubMode] = useState<'loading' | 'ready' | 'fallback'>('loading');
   const [overlayBox, setOverlayBox] = useState<{
     left: number;
     top: number;
@@ -198,7 +185,25 @@ export function VideoMonitorPane({
     (l) => !l.isComment && currentTimeMs >= l.startMs && currentTimeMs <= l.endMs
   );
 
-  // Compute exact letterboxed frame rectangle for the libass SubtitlesOctopus canvas
+  const renderJassubAt = useCallback((timeMs: number) => {
+    const instance = jassubRef.current;
+    if (!instance || !jassubReadyRef.current) return;
+    const { width, height } = sourceDimensionsRef.current;
+    void instance
+      .manualRender({
+        expectedDisplayTime: performance.now(),
+        width,
+        height,
+        mediaTime: Math.max(0, timeMs) / 1000,
+      }, true)
+      .catch((err: unknown) => {
+        console.error('JASSUB render failed:', err);
+        jassubReadyRef.current = false;
+        setJassubMode('fallback');
+      });
+  }, []);
+
+  // Compute the letterboxed frame rectangle used by JASSUB's transparent canvas.
   const syncOverlayBounds = useCallback(() => {
     const stageEl = stageRef.current;
     if (!stageEl) return;
@@ -207,10 +212,17 @@ export function VideoMonitorPane({
     if (stageW <= 0 || stageH <= 0) return;
 
     const videoEl = videoRef.current;
-    let ratio = 16 / 9;
-    if (mediaUrl && videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
-      ratio = videoEl.videoWidth / videoEl.videoHeight;
+    let sourceWidth = 1920;
+    let sourceHeight = 1080;
+    if (playbackEngine === 'mediabunny' && decodedVideoDimensions) {
+      sourceWidth = decodedVideoDimensions.width;
+      sourceHeight = decodedVideoDimensions.height;
+    } else if (mediaUrl && videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+      sourceWidth = videoEl.videoWidth;
+      sourceHeight = videoEl.videoHeight;
     }
+    sourceDimensionsRef.current = { width: sourceWidth, height: sourceHeight };
+    const ratio = sourceWidth / sourceHeight;
 
     const stageRatio = stageW / stageH;
     let drawW = stageW;
@@ -232,12 +244,29 @@ export function VideoMonitorPane({
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const pixelW = Math.max(2, Math.round(drawW * dpr));
     const pixelH = Math.max(2, Math.round(drawH * dpr));
-    const octopus = octopusRef.current;
-    if (octopus && octopusReadyRef.current) {
-      octopus.resize(pixelW, pixelH);
-      octopus.setCurrentTime(currentTimeMsRef.current / 1000);
+    const instance = jassubRef.current;
+    if (instance && jassubReadyRef.current) {
+      const previousSize = jassubSizeRef.current;
+      if (previousSize?.width !== pixelW || previousSize.height !== pixelH) {
+        jassubSizeRef.current = { width: pixelW, height: pixelH };
+        void instance
+          .resize(true, pixelW, pixelH)
+          .then(() => renderJassubAt(currentTimeMsRef.current))
+          .catch((err: unknown) => {
+            console.error('JASSUB resize failed:', err);
+            jassubReadyRef.current = false;
+            setJassubMode('fallback');
+          });
+      } else {
+        renderJassubAt(currentTimeMsRef.current);
+      }
     }
-  }, [mediaUrl, videoRef]);
+  }, [decodedVideoDimensions, mediaUrl, playbackEngine, renderJassubAt, videoRef]);
+
+  const syncOverlayBoundsRef = useRef(syncOverlayBounds);
+  useEffect(() => {
+    syncOverlayBoundsRef.current = syncOverlayBounds;
+  }, [syncOverlayBounds]);
 
   useEffect(() => {
     syncOverlayBounds();
@@ -248,7 +277,7 @@ export function VideoMonitorPane({
     return () => ro.disconnect();
   }, [syncOverlayBounds]);
 
-  // Persistent SubtitlesOctopus WASM libass instance bound to dedicated overlay canvas
+  // Keep the worker-backed JASSUB renderer attached to the dedicated overlay canvas.
   useEffect(() => {
     let cancelled = false;
     const assCanvas = assCanvasRef.current;
@@ -261,95 +290,98 @@ export function VideoMonitorPane({
     assCanvas.width = initW;
     assCanvas.height = initH;
 
-    loadSubtitlesOctopusScript()
-      .then((SubtitlesOctopusCtor) => {
+    loadJassubScript()
+      .then(async (JassubConstructor) => {
         if (cancelled || !assCanvasRef.current) return;
-        const instance = new SubtitlesOctopusCtor({
+        const instance = new JassubConstructor({
           canvas: assCanvasRef.current,
           subContent: assContentRef.current,
           availableFonts: {
-            'liberation sans': '/subtitles-octopus/fallback.ttf',
-            arial: '/subtitles-octopus/fallback.ttf',
-            'plus jakarta sans': '/subtitles-octopus/fallback.ttf',
-            'jetbrains mono': '/subtitles-octopus/fallback.ttf',
-            'sans-serif': '/subtitles-octopus/fallback.ttf',
+            'liberation sans': '/jassub/default.woff2',
+            arial: '/jassub/default.woff2',
+            'plus jakarta sans': '/jassub/default.woff2',
+            'jetbrains mono': '/jassub/default.woff2',
+            'sans-serif': '/jassub/default.woff2',
           },
-          fallbackFont: '/subtitles-octopus/fallback.ttf',
-          workerUrl: '/subtitles-octopus/subtitles-octopus-worker.js',
-          targetFps: 30,
+          defaultFont: 'liberation sans',
+          workerUrl: '/jassub/worker/worker.js',
+          wasmUrl: '/jassub/wasm/jassub-worker.wasm',
+          modernWasmUrl: '/jassub/wasm/jassub-worker-modern.wasm',
+          wasmWorkerUrl: '/jassub/wasm/jassub-worker.js',
+          modernWasmWorkerUrl: '/jassub/wasm/jassub-worker-modern.js',
+          queryFonts: false,
           prescaleFactor: 1.0,
-          onReady: () => {
-            if (cancelled) return;
-            octopusReadyRef.current = true;
-            setOctopusMode('ready');
-            syncOverlayBounds();
-            instance.setRate(playbackRateRef.current);
-            instance.setIsPaused(!isPlayingRef.current, currentTimeMsRef.current / 1000);
-            instance.setCurrentTime(currentTimeMsRef.current / 1000);
-          },
-          onError: (err) => {
-            console.error('SubtitlesOctopus WASM error:', err);
-            if (!cancelled) {
-              octopusReadyRef.current = false;
-              setOctopusMode('fallback');
-            }
-          },
         });
-        octopusRef.current = instance;
+        jassubRef.current = instance;
+        await instance.ready;
+        if (cancelled) return;
+        const initialTrack = assContentRef.current;
+        await instance.renderer.setTrack(initialTrack);
+        const latestTrack = assContentRef.current;
+        if (latestTrack !== initialTrack) {
+          await instance.renderer.setTrack(latestTrack);
+        }
+        jassubReadyRef.current = true;
+        jassubTrackRef.current = latestTrack;
+        setJassubMode('ready');
+        syncOverlayBoundsRef.current();
+        renderJassubAt(currentTimeMsRef.current);
       })
       .catch((err) => {
-        console.error('Could not load SubtitlesOctopus runtime:', err);
+        console.error('Could not initialize JASSUB:', err);
         if (!cancelled) {
-          octopusReadyRef.current = false;
-          setOctopusMode('fallback');
+          jassubReadyRef.current = false;
+          setJassubMode('fallback');
+        }
+        const instance = jassubRef.current;
+        jassubRef.current = null;
+        if (instance) {
+          void instance.destroy().catch((destroyError: unknown) => {
+            console.error('Could not destroy failed JASSUB instance:', destroyError);
+          });
         }
       });
 
     return () => {
       cancelled = true;
-      octopusReadyRef.current = false;
-      if (octopusRef.current) {
-        try {
-          octopusRef.current.dispose();
-        } catch {
-          // ignore dispose error on unmount
-        }
-        octopusRef.current = null;
+      jassubReadyRef.current = false;
+      const instance = jassubRef.current;
+      jassubRef.current = null;
+      if (instance) {
+        void instance.destroy().catch((err: unknown) => {
+          console.error('Could not destroy JASSUB:', err);
+        });
       }
     };
-  }, [syncOverlayBounds]);
+  }, [renderJassubAt]);
 
-  // Push live ASS script/style/karaoke changes immediately into libass WASM
+  // Push live ASS script, style, and karaoke changes into JASSUB.
   useEffect(() => {
-    const octopus = octopusRef.current;
-    if (!octopus || !octopusReadyRef.current) return;
-    octopus.setTrack(assContent);
-    octopus.setCurrentTime(currentTimeMsRef.current / 1000);
-  }, [assContent]);
+    const instance = jassubRef.current;
+    if (!instance || !jassubReadyRef.current || jassubTrackRef.current === assContent) return;
+    jassubTrackRef.current = assContent;
+    void instance.renderer
+      .setTrack(assContent)
+      .then(() => renderJassubAt(currentTimeMsRef.current))
+      .catch((err: unknown) => {
+        console.error('JASSUB track update failed:', err);
+        jassubReadyRef.current = false;
+        setJassubMode('fallback');
+      });
+  }, [assContent, renderJassubAt]);
 
-  // Sync play/pause & rate state with SubtitlesOctopus worker
+  // Sync scrub and frame-step changes while avoiding unnecessary in-flight renders.
   useEffect(() => {
-    const octopus = octopusRef.current;
-    if (!octopus || !octopusReadyRef.current) return;
-    octopus.setRate(playbackRate);
-    octopus.setIsPaused(!isPlaying, currentTimeMsRef.current / 1000);
-    octopus.setCurrentTime(currentTimeMsRef.current / 1000);
-  }, [isPlaying, playbackRate]);
-
-  // Sync playhead timestamp on scrub/frame-step and periodic drift lock during playback
-  useEffect(() => {
-    const octopus = octopusRef.current;
-    if (!octopus || !octopusReadyRef.current) return;
     const now = performance.now();
-    if (!isPlaying || now - lastOctopusTimeSyncRef.current >= 90) {
-      lastOctopusTimeSyncRef.current = now;
-      octopus.setCurrentTime(currentTimeMs / 1000);
+    if (!isPlaying || now - lastJassubTimeSyncRef.current >= 90) {
+      lastJassubTimeSyncRef.current = now;
+      renderJassubAt(currentTimeMs);
     }
-  }, [currentTimeMs, isPlaying]);
+  }, [currentTimeMs, isPlaying, playbackRate, renderJassubAt]);
 
   // Render monochrome broadcast reference test pattern when using built-in demo clip
   useEffect(() => {
-    if (mediaUrl) return;
+    if (hasMedia) return;
     const canvas = demoCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -400,7 +432,7 @@ export function VideoMonitorPane({
     ctx.font = '500 11px monospace';
     ctx.textAlign = 'center';
     ctx.fillText('DEMO BROADCAST MONITOR · 24.00 FPS', w / 2, h / 2 + 34);
-  }, [currentTimeMs, durationMs, mediaUrl]);
+  }, [currentTimeMs, durationMs, hasMedia]);
 
   const frameStepMs = 1000 / safeFps;
 
@@ -445,7 +477,7 @@ export function VideoMonitorPane({
               e.target.value = '';
             }}
           />
-          {mediaUrl && (
+          {hasMedia && (
             <button
               type="button"
               onClick={onResetDemoMedia}
@@ -472,7 +504,13 @@ export function VideoMonitorPane({
         ref={stageRef}
         className="relative flex-1 min-h-[210px] bg-[#050507] flex items-center justify-center overflow-hidden"
       >
-        {mediaUrl ? (
+        {hasMediabunnyMedia ? (
+          <canvas
+            ref={decodedVideoCanvasRef}
+            aria-label="Mediabunny decoded video preview"
+            className="w-full h-full max-h-full object-contain"
+          />
+        ) : mediaUrl ? (
           <video
             ref={videoRef}
             src={mediaUrl}
@@ -505,11 +543,11 @@ export function VideoMonitorPane({
           />
         )}
 
-        {/* SubtitlesOctopus (libass WASM) transparent rendering canvas */}
+        {/* JASSUB (libass WASM) transparent rendering canvas */}
         <canvas
           ref={assCanvasRef}
           aria-hidden="true"
-          className={`pointer-events-none absolute z-[2] ${octopusMode === 'fallback' ? 'hidden' : ''}`}
+          className={`pointer-events-none absolute z-[2] ${jassubMode === 'fallback' ? 'hidden' : ''}`}
           style={{
             left: `${overlayBox.left}px`,
             top: `${overlayBox.top}px`,
@@ -562,8 +600,8 @@ export function VideoMonitorPane({
           </div>
         )}
 
-        {/* Fallback DOM subtitle overlay only if WASM SubtitlesOctopus fails to initialize */}
-        {octopusMode === 'fallback' && (
+        {/* Fallback DOM subtitle overlay only if JASSUB fails to initialize */}
+        {jassubMode === 'fallback' && (
           <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-4 z-[3]">
             <div className="flex flex-col items-center gap-1 min-h-[28px]">
               {activeLines
@@ -779,7 +817,7 @@ export function VideoMonitorPane({
             </label>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 ml-auto">
             <select
               value={playbackRate}
               onChange={(e) => onRateChange(Number(e.target.value))}
@@ -796,6 +834,23 @@ export function VideoMonitorPane({
               <span className="text-[var(--ink-muted)]">{formatMsToBroadcastTimecode(durationMs)}</span>
               <span className="text-[var(--ink-muted)] ml-1.5">· {safeFps}fps</span>
             </span>
+            <label>
+              <span className="sr-only">MKV playback engine</span>
+              <select
+                value={playbackEngine}
+                onChange={(e) => {
+                  const engine = e.target.value;
+                  if (engine === 'ffmpeg' || engine === 'mediabunny') {
+                    onPlaybackEngineChange(engine);
+                  }
+                }}
+                aria-label="MKV playback engine"
+                className="bg-[var(--bg-editor)] border border-[var(--border-hairline)] px-1.5 py-1 text-xs text-[var(--ink-primary)]"
+              >
+                <option value="ffmpeg">FFmpeg + HTML video</option>
+                <option value="mediabunny">Mediabunny + WebCodecs</option>
+              </select>
+            </label>
           </div>
         </div>
       </div>

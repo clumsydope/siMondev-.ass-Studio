@@ -1,4 +1,4 @@
-the hard thing first
+the hard thing first \n
 I've been spending two days trying to play x265 10bit yuv420p mkv files inside vscode editor
 it just simply impossible, vscode electron-bundled webview doesnt support x265 it doesn't even support aac
 you can only convert x265 files to mp4 x264 and use it for preview the video while editing the subtitle

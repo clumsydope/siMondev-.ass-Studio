@@ -18,6 +18,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import JSZip from 'jszip';
+import { JASSUB_ASSET_PATHS } from '@/lib/jassub-assets';
 import {
   DEFAULT_TOOLBAR_LAYOUT,
   ExtensionBlueprintConfig,
@@ -66,22 +67,13 @@ export function ExtensionArchitecturePanel({
       for (const f of files) {
         zip.file(f.path, f.content);
       }
-      const octopusAssets = [
-        'subtitles-octopus.js',
-        'subtitles-octopus-worker.js',
-        'subtitles-octopus-worker.wasm',
-        'fallback.ttf',
-      ];
       await Promise.all(
-        octopusAssets.map(async (assetName) => {
-          try {
-            const res = await fetch(`/subtitles-octopus/${assetName}`);
-            if (res.ok) {
-              zip.file(`webview/subtitles-octopus/${assetName}`, await res.arrayBuffer());
-            }
-          } catch {
-            // ignore if offline
+        JASSUB_ASSET_PATHS.map(async (assetName) => {
+          const res = await fetch(`/jassub/${assetName}`);
+          if (!res.ok) {
+            throw new Error(`Failed to load JASSUB asset ${assetName}: ${res.status}`);
           }
+          zip.file(`webview/jassub/${assetName}`, await res.arrayBuffer());
         })
       );
       const blob = await zip.generateAsync({ type: 'blob' });
@@ -257,7 +249,7 @@ export function ExtensionArchitecturePanel({
         </div>
 
         {/* Config Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 p-4 border-b border-[var(--border-hairline)] bg-[var(--bg-editor)]">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-3 p-4 border-b border-[var(--border-hairline)] bg-[var(--bg-editor)]">
           <div className="flex flex-col gap-1 text-xs">
             <span className="text-[var(--ink-secondary)]">Extension Name</span>
             <span className="px-2.5 py-1.5 bg-[var(--bg-panel)] border border-[var(--border-hairline)] font-mono text-xs text-[var(--ink-primary)] truncate">
@@ -293,6 +285,23 @@ export function ExtensionArchitecturePanel({
             >
               <option value="on-demand-fetch">On-Demand Check & Auto-Fetch (Lean VSIX)</option>
               <option value="system-path">System PATH Only (Manual)</option>
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-xs">
+            <span className="text-[var(--ink-secondary)]">MKV Playback</span>
+            <select
+              value={config.mkvPlayback}
+              onChange={(e) =>
+                onChangeConfig({
+                  ...config,
+                  mkvPlayback: e.target.value as ExtensionBlueprintConfig['mkvPlayback'],
+                })
+              }
+              className="px-2.5 py-1.5 bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-focus)]"
+            >
+              <option value="webcodecs">Mediabunny + WebCodecs</option>
+              <option value="ffmpeg">FFmpeg + HTML video</option>
             </select>
           </label>
 

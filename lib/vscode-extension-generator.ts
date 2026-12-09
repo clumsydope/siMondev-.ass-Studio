@@ -15,6 +15,7 @@ export interface ExtensionBlueprintConfig {
   displayName: string;
   publisher: string;
   ffmpegMode: 'on-demand-fetch' | 'system-path';
+  mkvPlayback: 'webcodecs' | 'ffmpeg';
   aiIntegration: 'vscode-lm-and-mcp' | 'vscode-lm-only';
   languages: {
     ass: boolean;
@@ -54,6 +55,7 @@ export const DEFAULT_EXTENSION_CONFIG: ExtensionBlueprintConfig = {
   displayName: '.ASS Karaoke Studio',
   publisher: 'sii-Mondev',
   ffmpegMode: 'on-demand-fetch',
+  mkvPlayback: 'webcodecs',
   aiIntegration: 'vscode-lm-and-mcp',
   languages: {
     ass: true,
@@ -245,6 +247,21 @@ export function generateExtensionFiles(cfg: ExtensionBlueprintConfig): Generated
       contributes: {
         languages: contributedLanguages,
         grammars: contributedGrammars,
+        configuration: {
+          title: fixedDisplayName,
+          properties: {
+            'assStudio.mkvPlayback': {
+              type: 'string',
+              enum: ['webcodecs', 'ffmpeg'],
+              enumDescriptions: [
+                'Demux MKV in the webview with Mediabunny and decode video with WebCodecs.',
+                'Use the existing FFmpeg remux and HTML video playback workflow.',
+              ],
+              default: cfg.mkvPlayback,
+              description: 'Playback engine used for Matroska (.mkv) media.',
+            },
+          },
+        },
         customEditors: [
           {
             viewType: 'assStudio.editor',
@@ -278,18 +295,98 @@ export function generateExtensionFiles(cfg: ExtensionBlueprintConfig): Generated
         '@types/vscode': '^1.95.0',
         '@types/node': '^20.0.0',
         esbuild: '^0.24.0',
+        jassub: '^2.5.38',
+        mediabunny: '^1.66.5',
         typescript: '^5.6.0',
       },
       scripts: {
         'vscode:prepublish': 'npm run build',
-        build: 'esbuild src/extension.ts --bundle --platform=node --external:vscode --outfile=dist/extension.js',
-        watch: 'npm run build -- --watch',
+        build: 'node scripts/build.mjs',
+        watch: 'node scripts/build.mjs --watch',
         package: 'npx @vscode/vsce package',
       },
     },
     null,
     2
   );
+
+  const buildScript = `import { copyFile, mkdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { build, context } from 'esbuild';
+
+const require = createRequire(import.meta.url);
+const jassubDist = path.dirname(require.resolve('jassub'));
+
+const extensionBuild = {
+  entryPoints: ['src/extension.ts'],
+  bundle: true,
+  platform: 'node',
+  external: ['vscode'],
+  outfile: 'dist/extension.js',
+};
+
+const decoderBuild = {
+  entryPoints: ['webview/videoDecoder.ts'],
+  bundle: true,
+  platform: 'browser',
+  format: 'iife',
+  globalName: 'AssStudioVideoDecoder',
+  target: ['chrome100'],
+  outfile: 'webview/videoDecoder.js',
+};
+
+const jassubBuild = {
+  entryPoints: ['src/jassubEntry.ts'],
+  bundle: true,
+  platform: 'browser',
+  format: 'esm',
+  target: ['chrome100'],
+  outfile: 'webview/jassub/jassub.js',
+};
+
+const jassubWorkerBuild = {
+  entryPoints: [path.join(jassubDist, 'worker', 'worker.js')],
+  bundle: true,
+  platform: 'browser',
+  format: 'esm',
+  target: ['chrome100'],
+  outfile: 'webview/jassub/worker/worker.js',
+};
+
+const jassubAssets = [
+  [path.resolve(jassubDist, '..', 'LICENSE'), 'webview/jassub/LICENSE'],
+  [path.join(jassubDist, 'default.woff2'), 'webview/jassub/default.woff2'],
+  [path.join(jassubDist, 'wasm', 'jassub-worker.js'), 'webview/jassub/wasm/jassub-worker.js'],
+  [path.join(jassubDist, 'wasm', 'jassub-worker.wasm'), 'webview/jassub/wasm/jassub-worker.wasm'],
+  [path.join(jassubDist, 'wasm', 'jassub-worker-modern.js'), 'webview/jassub/wasm/jassub-worker-modern.js'],
+  [path.join(jassubDist, 'wasm', 'jassub-worker-modern.wasm'), 'webview/jassub/wasm/jassub-worker-modern.wasm'],
+];
+
+await Promise.all(jassubAssets.map(async ([source, destination]) => {
+  await mkdir(path.dirname(destination), { recursive: true });
+  await copyFile(source, destination);
+}));
+await mkdir('webview/jassub/worker', { recursive: true });
+
+if (process.argv.includes('--watch')) {
+  const contexts = await Promise.all([
+    context(extensionBuild),
+    context(decoderBuild),
+    context(jassubBuild),
+    context(jassubWorkerBuild),
+  ]);
+  await Promise.all(contexts.map((buildContext) => buildContext.watch()));
+  console.log('Watching extension host, video decoder, and JASSUB bundles.');
+} else {
+  await Promise.all([
+    build(extensionBuild),
+    build(decoderBuild),
+    build(jassubBuild),
+    build(jassubWorkerBuild),
+  ]);
+}
+`;
 
   const editorContextStoreTs = `import * as vscode from 'vscode';
 
@@ -407,6 +504,8 @@ import { SubtitleCustomEditorProvider } from './assEditorProvider';
 import { FfmpegMediaService } from './ffmpegService';
 import { registerSubtitleLanguageTools } from './aiBatchTool';
 import { EditorContextStore, formatMsToAssTime } from './editorContextStore';
+
+const DEFAULT_MKV_PLAYBACK: 'webcodecs' | 'ffmpeg' = '${cfg.mkvPlayback}';
 
 export function activate(context: vscode.ExtensionContext): void {
   const mediaService = new FfmpegMediaService(context);
@@ -641,6 +740,8 @@ export class FfmpegMediaService implements vscode.Disposable {
       case '.mp4':
       case '.m4v':
         return 'video/mp4';
+      case '.mkv':
+        return 'video/x-matroska';
       case '.webm':
         return 'video/webm';
       case '.mov':
@@ -1589,7 +1690,11 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
 
     let lastMediaPath: string | null = null;
 
-    const loadMediaIntoWebview = async (filePath: string, mode: 'copy' | 'transcode') => {
+    const loadMediaIntoWebview = async (
+      filePath: string,
+      mode: 'copy' | 'transcode',
+      useWebCodecs = false
+    ) => {
       const mediaDirUri = vscode.Uri.file(path.dirname(filePath));
       const existingRoots = webviewPanel.webview.options.localResourceRoots ?? [];
       if (!existingRoots.some((r) => r.fsPath.toLowerCase() === mediaDirUri.fsPath.toLowerCase())) {
@@ -1597,6 +1702,22 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
           ...webviewPanel.webview.options,
           localResourceRoots: [...existingRoots, mediaDirUri],
         };
+      }
+      if (useWebCodecs) {
+        const streamUri = await this.mediaService.getStreamUri(filePath);
+        webviewPanel.webview.postMessage({
+          type: 'mediaLoaded',
+          mediaUri: streamUri,
+          fileName: path.basename(filePath),
+          durationSec: 0,
+          fps: 24,
+          videoCodec: 'unknown',
+          pixFmt: 'n/a',
+          audioCodec: 'unknown',
+          mode: 'webcodecs',
+          decoder: 'webcodecs',
+        });
+        return;
       }
       const info = await this.mediaService.prepareMediaForWebview(filePath, mode);
       if (!info) {
@@ -1742,7 +1863,11 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
         if (picked?.[0]) {
           lastMediaPath = picked[0].fsPath;
           try {
-            await loadMediaIntoWebview(lastMediaPath, 'copy');
+            const useWebCodecs =
+              path.extname(lastMediaPath).toLowerCase() === '.mkv' &&
+              vscode.workspace.getConfiguration('assStudio').get('mkvPlayback', DEFAULT_MKV_PLAYBACK) ===
+                'webcodecs';
+            await loadMediaIntoWebview(lastMediaPath, 'copy', useWebCodecs);
           } catch (err) {
             webviewPanel.webview.postMessage({
               type: 'ffmpegLogs',
@@ -1816,28 +1941,29 @@ export class SubtitleCustomEditorProvider implements vscode.CustomTextEditorProv
     const scriptUri = webview.asWebviewUri(
       vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'main.js')
     );
-    const octopusUri = webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'subtitles-octopus', 'subtitles-octopus.js')
+    const videoDecoderUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'videoDecoder.js')
     );
-    const octopusWorkerUri = webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'subtitles-octopus', 'subtitles-octopus-worker.js')
+    const jassubUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'jassub', 'jassub.js')
     );
-    const octopusBaseUri = webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'subtitles-octopus')
+    const jassubBaseUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'jassub')
     );
-    const octopusFontUri = webview.asWebviewUri(
-      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'subtitles-octopus', 'fallback.ttf')
+    const jassubFontUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.context.extensionUri, 'webview', 'jassub', 'default.woff2')
     );
-    const baseStr = octopusBaseUri.toString().endsWith('/')
-      ? octopusBaseUri.toString()
-      : octopusBaseUri.toString() + '/';
+    const jassubBaseStr = jassubBaseUri.toString().endsWith('/')
+      ? jassubBaseUri.toString()
+      : jassubBaseUri.toString() + '/';
     return rawHtml
       .replace('{{STYLE_URI}}', styleUri.toString())
-      .replace('{{OCTOPUS_URI}}', octopusUri.toString())
-      .replace('{{OCTOPUS_WORKER_URI}}', octopusWorkerUri.toString())
-      .replace('{{OCTOPUS_BASE_URI}}', baseStr)
-      .replace('{{OCTOPUS_FONT_URI}}', octopusFontUri.toString())
+      .replace('{{JASSUB_URI}}', jassubUri.toString())
+      .replace('{{JASSUB_BASE_URI}}', jassubBaseStr)
+      .replace('{{JASSUB_FONT_URI}}', jassubFontUri.toString())
+      .replaceAll('{{CSP_SOURCE}}', webview.cspSource)
       .replace('{{MODALS_URI}}', modalsUri.toString())
+      .replace('{{VIDEO_DECODER_URI}}', videoDecoderUri.toString())
       .replace('{{SCRIPT_URI}}', scriptUri.toString());
   }
 }
@@ -2225,11 +2351,454 @@ export function registerSubtitleLanguageTools(
     2
   );
 
+  const webviewVideoDecoderTs = `import {
+  AudioBufferSink,
+  EncodedPacketSink,
+  Input,
+  MATROSKA,
+  UrlSource,
+  type InputAudioTrack,
+  type InputVideoTrack,
+} from 'mediabunny';
+
+export interface WebCodecsPlayerCallbacks {
+  onTime: (timeSeconds: number) => void;
+  onMetadata: (metadata: {
+    durationSeconds: number;
+    width: number;
+    height: number;
+    codec: string;
+    audioAvailable: boolean;
+  }) => void;
+  onWaveformPeaks?: (peaks: number[]) => void;
+  onAudioError: (error: Error) => void;
+  onError: (error: Error) => void;
+  onEnded: () => void;
+}
+
+export class MatroskaWebCodecsPlayer {
+  private readonly context: CanvasRenderingContext2D;
+  private readonly packets: EncodedPacketSink;
+  private readonly audioSink: AudioBufferSink | null;
+  private readonly durationSeconds: number;
+  private readonly width: number;
+  private readonly height: number;
+  private decoder: VideoDecoder | null = null;
+  private frames: VideoFrame[] = [];
+  private generation = 0;
+  private pumpPromise: Promise<void> | null = null;
+  private animationFrame = 0;
+  private playing = false;
+  private anchorMediaTime = 0;
+  private anchorPerformanceTime = 0;
+  private audioContext: AudioContext | null = null;
+  private audioAnchorContextTime = 0;
+  private audioGeneration = 0;
+  private audioSources = new Set<AudioBufferSourceNode>();
+  private waveformPeaks = new Array<number>(600).fill(0);
+  private currentTimeSeconds = 0;
+  private pendingSeek: {
+    target: number;
+    resolve: () => void;
+    reject: (error: Error) => void;
+  } | null = null;
+  private closed = false;
+
+  private constructor(
+    private readonly input: Input,
+    private readonly track: InputVideoTrack,
+    private readonly decoderConfig: VideoDecoderConfig,
+    private readonly canvas: HTMLCanvasElement,
+    private readonly callbacks: WebCodecsPlayerCallbacks,
+    audioSink: AudioBufferSink | null,
+    audioAvailable: boolean,
+    durationSeconds: number,
+    width: number,
+    height: number
+  ) {
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) throw new Error('The browser could not create the video canvas context.');
+    this.context = context;
+    this.packets = new EncodedPacketSink(track);
+    this.audioSink = audioSink;
+    this.durationSeconds = durationSeconds;
+    this.width = width;
+    this.height = height;
+    canvas.width = width;
+    canvas.height = height;
+    callbacks.onMetadata({
+      durationSeconds,
+      width,
+      height,
+      codec: decoderConfig.codec,
+      audioAvailable,
+    });
+  }
+
+  public static async open(
+    url: string,
+    canvas: HTMLCanvasElement,
+    callbacks: WebCodecsPlayerCallbacks
+  ): Promise<MatroskaWebCodecsPlayer> {
+    if (typeof VideoDecoder === 'undefined' || typeof EncodedVideoChunk === 'undefined') {
+      throw new Error('This VS Code webview does not expose the WebCodecs VideoDecoder API.');
+    }
+
+    const input = new Input({ formats: [MATROSKA], source: new UrlSource(url) });
+    try {
+      if (!(await input.canRead())) {
+        throw new Error('Mediabunny could not identify this file as Matroska.');
+      }
+      const track = await input.getPrimaryVideoTrack();
+      if (!track) throw new Error('The selected Matroska file has no video track.');
+      const audioTrack: InputAudioTrack | null = await input.getPrimaryAudioTrack();
+      let audioAvailable = false;
+      let audioSink: AudioBufferSink | null = null;
+      let audioSetupError: Error | null = null;
+      if (audioTrack) {
+        try {
+          audioAvailable = await audioTrack.canDecode();
+          if (audioAvailable) audioSink = new AudioBufferSink(audioTrack);
+        } catch (error) {
+          audioSetupError =
+            error instanceof Error ? error : new Error('Could not initialize audio decoding.');
+          audioAvailable = false;
+          audioSink = null;
+        }
+      }
+      const config = await track.getDecoderConfig();
+      if (!config) throw new Error('Mediabunny could not create a WebCodecs decoder configuration.');
+      const support = await VideoDecoder.isConfigSupported(config);
+      if (!support.supported) {
+        throw new Error(
+          'WebCodecs cannot decode this video codec in the current VS Code/Electron runtime (' +
+            config.codec +
+            '). Choose FFmpeg playback or transcode the media.'
+        );
+      }
+
+      const durationMetadata = await input.getDurationFromMetadata([track]);
+      const duration =
+        durationMetadata && durationMetadata > 0
+          ? durationMetadata
+          : await track.computeDuration();
+      const width = await track.getDisplayWidth();
+      const height = await track.getDisplayHeight();
+      if (!(width > 0) || !(height > 0)) {
+        throw new Error('Mediabunny could not determine the video dimensions.');
+      }
+
+      const player = new MatroskaWebCodecsPlayer(
+        input,
+        track,
+        support.config ?? config,
+        canvas,
+        callbacks,
+        audioSink,
+        audioAvailable,
+        duration,
+        width,
+        height
+      );
+      if (audioSetupError) callbacks.onAudioError(audioSetupError);
+      return player;
+    } catch (error) {
+      input.dispose();
+      throw error;
+    }
+  }
+
+  public get currentTime(): number {
+    if (this.playing) {
+      if (this.audioContext && this.audioSink) {
+        return Math.max(
+          0,
+          Math.min(
+            this.durationSeconds,
+            this.audioContext.currentTime - this.audioAnchorContextTime
+          )
+        );
+      }
+      return Math.min(
+        this.durationSeconds,
+        this.anchorMediaTime + (performance.now() - this.anchorPerformanceTime) / 1000
+      );
+    }
+    return this.currentTimeSeconds;
+  }
+
+  public get isPlaying(): boolean {
+    return this.playing;
+  }
+
+  public async seek(timeSeconds: number): Promise<void> {
+    if (this.closed) return;
+    const resumeAfterSeek = this.playing;
+    this.pause();
+    this.pendingSeek?.reject(new DOMException('Seek superseded by a newer request.', 'AbortError'));
+    this.pendingSeek = null;
+    const target = Math.max(0, Math.min(this.durationSeconds, timeSeconds));
+    this.currentTimeSeconds = target;
+    this.callbacks.onTime(target);
+    this.releaseFrames();
+    this.decoder?.close();
+    this.decoder = null;
+    const generation = ++this.generation;
+
+    const keyPacket = await this.packets.getKeyPacket(target);
+    if (!keyPacket) throw new Error('No keyframe was found before the requested timestamp.');
+
+    let resolveSeek: (() => void) | undefined;
+    let rejectSeek: ((error: Error) => void) | undefined;
+    const frameReady = new Promise<void>((resolve, reject) => {
+      resolveSeek = resolve;
+      rejectSeek = reject;
+    });
+    this.pendingSeek = {
+      target,
+      resolve: () => resolveSeek?.(),
+      reject: (error) => rejectSeek?.(error),
+    };
+
+    const decoder = new VideoDecoder({
+      output: (frame) => this.handleFrame(frame, generation),
+      error: (error) => this.handleDecoderError(error, generation),
+    });
+    decoder.configure(this.decoderConfig);
+    this.decoder = decoder;
+    this.pumpPromise = this.pumpPackets(keyPacket, generation);
+
+    try {
+      await frameReady;
+    } catch (error) {
+      if (this.generation !== generation) return;
+      throw error;
+    }
+    if (this.generation !== generation) return;
+    if (resumeAfterSeek && !this.closed) await this.play();
+  }
+
+  public async play(): Promise<void> {
+    if (this.closed || this.playing) return;
+    if (this.currentTimeSeconds >= this.durationSeconds) {
+      await this.seek(0);
+      return this.play();
+    }
+    if (this.audioSink && typeof AudioContext !== 'undefined') {
+      try {
+        this.audioContext ??= new AudioContext();
+        await this.audioContext.resume();
+      } catch (error) {
+        this.callbacks.onAudioError(
+          error instanceof Error ? error : new Error('Could not start Web Audio output.')
+        );
+      }
+    }
+    this.playing = true;
+    this.anchorMediaTime = this.currentTimeSeconds;
+    this.anchorPerformanceTime = performance.now();
+    if (this.audioContext && this.audioSink) {
+      this.audioAnchorContextTime = this.audioContext.currentTime + 0.04 - this.currentTimeSeconds;
+      void this.pumpAudio(this.currentTimeSeconds, ++this.audioGeneration);
+    }
+    this.renderLoop();
+  }
+
+  public pause(): void {
+    if (!this.playing) return;
+    this.currentTimeSeconds = this.currentTime;
+    this.playing = false;
+    this.stopAudioSources();
+    cancelAnimationFrame(this.animationFrame);
+    this.callbacks.onTime(this.currentTimeSeconds);
+  }
+
+  public close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.pause();
+    this.generation++;
+    this.pendingSeek?.reject(new Error('Video playback was closed.'));
+    this.pendingSeek = null;
+    this.decoder?.close();
+    this.decoder = null;
+    this.releaseFrames();
+    this.input.dispose();
+    if (this.audioContext && this.audioContext.state !== 'closed') {
+      void this.audioContext.close();
+    }
+    this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
+  }
+
+  private async pumpAudio(startTime: number, generation: number): Promise<void> {
+    if (!this.audioSink || !this.audioContext) return;
+    try {
+      for await (const wrapped of this.audioSink.buffers(startTime)) {
+        if (this.closed || !this.playing || generation !== this.audioGeneration) return;
+        this.updateWaveform(wrapped.buffer, wrapped.timestamp, wrapped.duration);
+        const source = this.audioContext.createBufferSource();
+        source.buffer = wrapped.buffer;
+        source.connect(this.audioContext.destination);
+        const now = this.audioContext.currentTime;
+        let when = this.audioAnchorContextTime + wrapped.timestamp;
+        let offset = 0;
+        if (when < now) {
+          offset = now - when;
+          when = now;
+        }
+        if (offset >= wrapped.duration) continue;
+        this.audioSources.add(source);
+        source.onended = () => this.audioSources.delete(source);
+        source.start(when, offset);
+      }
+    } catch (error) {
+      if (this.closed || generation !== this.audioGeneration) return;
+      this.callbacks.onAudioError(
+        error instanceof Error ? error : new Error('WebCodecs audio decoding failed.')
+      );
+    }
+  }
+
+  private stopAudioSources(): void {
+    this.audioGeneration++;
+    for (const source of this.audioSources) {
+      try {
+        source.stop();
+      } catch (error) {
+        this.callbacks.onAudioError(
+          error instanceof Error ? error : new Error('Could not stop Web Audio playback.')
+        );
+      }
+    }
+    this.audioSources.clear();
+  }
+
+  private updateWaveform(buffer: AudioBuffer, timestamp: number, duration: number): void {
+    const firstBucket = Math.max(
+      0,
+      Math.min(this.waveformPeaks.length - 1, Math.floor((timestamp / this.durationSeconds) * this.waveformPeaks.length))
+    );
+    const lastBucket = Math.max(
+      firstBucket,
+      Math.min(
+        this.waveformPeaks.length - 1,
+        Math.floor(((timestamp + duration) / this.durationSeconds) * this.waveformPeaks.length)
+      )
+    );
+    let peak = 0;
+    for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+      const samples = buffer.getChannelData(channel);
+      for (let index = 0; index < samples.length; index++) {
+        peak = Math.max(peak, Math.abs(samples[index]));
+      }
+    }
+    for (let bucket = firstBucket; bucket <= lastBucket; bucket++) {
+      this.waveformPeaks[bucket] = Math.max(this.waveformPeaks[bucket], Number(peak.toFixed(3)));
+    }
+    this.callbacks.onWaveformPeaks?.([...this.waveformPeaks]);
+  }
+
+  private async pumpPackets(
+    startPacket: Awaited<ReturnType<EncodedPacketSink['getKeyPacket']>>,
+    generation: number
+  ): Promise<void> {
+    if (!startPacket) return;
+    try {
+      for await (const packet of this.packets.packets(startPacket)) {
+        if (this.closed || generation !== this.generation) return;
+        const decoder = this.decoder;
+        if (!decoder) return;
+        while (
+          !this.closed &&
+          generation === this.generation &&
+          (decoder.decodeQueueSize >= 10 || this.frames.length >= 20)
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 8));
+        }
+        if (this.closed || generation !== this.generation) return;
+        decoder.decode(packet.toEncodedVideoChunk());
+      }
+      if (!this.closed && generation === this.generation) {
+        await this.decoder?.flush();
+      }
+    } catch (error) {
+      if (this.closed || generation !== this.generation) return;
+      const normalized = error instanceof Error ? error : new Error(String(error));
+      this.pendingSeek?.reject(normalized);
+      this.callbacks.onError(normalized);
+    }
+  }
+
+  private handleFrame(frame: VideoFrame, generation: number): void {
+    if (this.closed || generation !== this.generation) {
+      frame.close();
+      return;
+    }
+    this.frames.push(frame);
+    if (this.frames.length > 24) this.frames.shift()?.close();
+    const target = this.pendingSeek?.target;
+    if (target !== undefined) {
+      this.drawFrameForTime(target);
+      if (frame.timestamp / 1_000_000 >= target) {
+        this.pendingSeek?.resolve();
+        this.pendingSeek = null;
+      }
+    } else if (!this.playing) {
+      this.drawFrameForTime(this.currentTimeSeconds);
+    }
+  }
+
+  private handleDecoderError(error: DOMException, generation: number): void {
+    if (this.closed || generation !== this.generation) return;
+    const normalized = new Error('WebCodecs video decode failed: ' + error.message);
+    this.pendingSeek?.reject(normalized);
+    this.pendingSeek = null;
+    this.callbacks.onError(normalized);
+  }
+
+  private renderLoop = (): void => {
+    if (!this.playing || this.closed) return;
+    const time = this.currentTime;
+    this.currentTimeSeconds = time;
+    this.drawFrameForTime(time);
+    this.callbacks.onTime(time);
+    if (time >= this.durationSeconds) {
+      this.playing = false;
+      this.stopAudioSources();
+      this.callbacks.onEnded();
+      return;
+    }
+    this.animationFrame = requestAnimationFrame(this.renderLoop);
+  };
+
+  private drawFrameForTime(timeSeconds: number): void {
+    const targetUs = timeSeconds * 1_000_000;
+    let selectedIndex = -1;
+    for (let index = 0; index < this.frames.length; index++) {
+      if (this.frames[index].timestamp <= targetUs) selectedIndex = index;
+      else break;
+    }
+    if (selectedIndex < 0 && this.pendingSeek) selectedIndex = 0;
+    if (selectedIndex < 0) return;
+    const selected = this.frames[selectedIndex];
+    this.context.drawImage(selected, 0, 0, this.width, this.height);
+    for (let index = 0; index <= selectedIndex; index++) this.frames[index].close();
+    this.frames.splice(0, selectedIndex + 1);
+  }
+
+  private releaseFrames(): void {
+    for (const frame of this.frames) frame.close();
+    this.frames = [];
+  }
+}
+`;
+
   const webviewHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src {{CSP_SOURCE}} data:; media-src {{CSP_SOURCE}} blob: data:; style-src {{CSP_SOURCE}} 'unsafe-inline'; script-src {{CSP_SOURCE}} 'wasm-unsafe-eval'; worker-src blob:; connect-src {{CSP_SOURCE}}; font-src {{CSP_SOURCE}} data:; object-src 'none'; base-uri 'none';" />
   <title>Subtitle Three-Pane Broadcast Editor</title>
   <link rel="stylesheet" href="{{STYLE_URI}}" />
 </head>
@@ -2243,8 +2812,9 @@ export function registerSubtitleLanguageTools(
           <button id="loadMediaBtn" type="button">Load Media</button>
         </div>
       </header>
-      <div id="videoStage" class="video-stage" data-octopus-worker="{{OCTOPUS_WORKER_URI}}" data-octopus-base="{{OCTOPUS_BASE_URI}}" data-octopus-font="{{OCTOPUS_FONT_URI}}">
+      <div id="videoStage" class="video-stage" data-jassub-uri="{{JASSUB_URI}}" data-jassub-base="{{JASSUB_BASE_URI}}" data-jassub-font="{{JASSUB_FONT_URI}}">
         <video id="videoEl" playsinline></video>
+        <canvas id="decodedVideoCanvas" class="decoded-video-canvas hidden" aria-label="Decoded video preview"></canvas>
         <canvas id="assCanvas" class="ass-canvas" aria-hidden="true"></canvas>
         <div id="subtitleOverlay" class="subtitle-overlay hidden"></div>
         <div id="mediaErrorOverlay" class="media-error-overlay hidden">
@@ -2562,8 +3132,8 @@ export function registerSubtitleLanguageTools(
     </div>
   </div>
 
-  <script src="{{OCTOPUS_URI}}"></script>
   <script src="{{MODALS_URI}}"></script>
+  <script src="{{VIDEO_DECODER_URI}}"></script>
   <script src="{{SCRIPT_URI}}"></script>
 </body>
 </html>`;
@@ -2712,6 +3282,8 @@ button.tab-btn.active {
 }
 .video-stage { position: relative; flex: 1; background: #050507; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .video-stage video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.decoded-video-canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+.decoded-video-canvas.hidden { display: none; }
 .ass-canvas { position: absolute; pointer-events: none; z-index: 2; }
 .ass-canvas.hidden, .subtitle-overlay.hidden { display: none; }
 .media-error-overlay { position: absolute; inset: 0; background: rgba(9, 9, 11, 0.9); display: flex; align-items: center; justify-content: center; padding: 14px; z-index: 6; }
@@ -3258,6 +3830,7 @@ input[type="text"], input[type="number"], select { background: var(--vscode-inpu
 window.vscodeApi = vscode;
 const videoStage = document.getElementById('videoStage');
 const videoEl = document.getElementById('videoEl');
+const decodedVideoCanvas = document.getElementById('decodedVideoCanvas');
 const assCanvas = document.getElementById('assCanvas');
 const playBtn = document.getElementById('playBtn');
 const seeker = document.getElementById('seeker');
@@ -3313,11 +3886,16 @@ let lineStopAtMs = null;
 let linePlayRafId = 0;
 let linePlayLastTs = 0;
 let ffmpegLogs = [];
-let octopusInstance = null;
-let octopusReady = false;
-let octopusFallbackMode = false;
-let lastOctopusTrack = '';
-let lastOctopusTimeSync = 0;
+let webCodecsPlayer = null;
+let activeMediaEngine = 'html5';
+let jassubInstance = null;
+let jassubReady = false;
+let jassubFallbackMode = false;
+let lastJassubTrack = '';
+let lastJassubTimeSync = 0;
+let jassubLoadPromise = null;
+let lastJassubSize = null;
+let jassubWorkerBlobUrl = null;
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 8;
@@ -3497,6 +4075,109 @@ if (copyCodeBtn) {
 
 const mediaStatus = document.getElementById('mediaStatus');
 
+function hasActiveMedia() {
+  return Boolean(webCodecsPlayer || videoEl.src);
+}
+
+function isMediaPaused() {
+  return webCodecsPlayer ? !webCodecsPlayer.isPlaying : videoEl.paused;
+}
+
+function getMediaTime() {
+  return webCodecsPlayer ? webCodecsPlayer.currentTime : videoEl.currentTime;
+}
+
+function loadJassubRuntime() {
+  if (typeof window.JASSUB === 'function') return Promise.resolve(window.JASSUB);
+  if (jassubLoadPromise) return jassubLoadPromise;
+  const moduleUri = videoStage && videoStage.getAttribute('data-jassub-uri');
+  if (!moduleUri) return Promise.reject(new Error('JASSUB module URI is missing'));
+  jassubLoadPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[data-jassub="1"]');
+    const script = existing || document.createElement('script');
+    script.type = 'module';
+    script.src = moduleUri;
+    script.dataset.jassub = '1';
+    script.onload = () => {
+      if (typeof window.JASSUB === 'function') resolve(window.JASSUB);
+      else {
+        jassubLoadPromise = null;
+        reject(new Error('JASSUB module loaded without exposing its constructor'));
+      }
+    };
+    script.onerror = () => {
+      jassubLoadPromise = null;
+      reject(new Error('Failed to load the JASSUB webview module'));
+    };
+    if (!existing) document.head.appendChild(script);
+  });
+  return jassubLoadPromise;
+}
+
+function getJassubVideoSize() {
+  if (webCodecsPlayer && decodedVideoCanvas.width > 0 && decodedVideoCanvas.height > 0) {
+    return { width: decodedVideoCanvas.width, height: decodedVideoCanvas.height };
+  }
+  if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+    return { width: videoEl.videoWidth, height: videoEl.videoHeight };
+  }
+  return { width: 1920, height: 1080 };
+}
+
+function renderJassubAt(timeSeconds) {
+  if (!jassubInstance || !jassubReady) return;
+  const dimensions = getJassubVideoSize();
+  jassubInstance.manualRender({
+    expectedDisplayTime: performance.now(),
+    width: dimensions.width,
+    height: dimensions.height,
+    mediaTime: Math.max(0, timeSeconds),
+  }, true).catch((error) => {
+    console.error('JASSUB render failed:', error);
+    enableDomSubtitleFallback();
+  });
+}
+
+function updateJassubTrack(assText) {
+  if (!jassubInstance || !jassubReady) return;
+  lastJassubTrack = assText;
+  jassubInstance.renderer.setTrack(assText)
+    .then(() => renderJassubAt(playheadMs / 1000))
+    .catch((error) => {
+      console.error('JASSUB track update failed:', error);
+      enableDomSubtitleFallback();
+    });
+}
+
+function seekMedia(timeSeconds) {
+  if (webCodecsPlayer) {
+    void webCodecsPlayer.seek(timeSeconds).catch((err) => {
+      if (err && err.name === 'AbortError') return;
+      showMediaError('WebCodecs seek failed', err && err.message ? err.message : String(err), true);
+    });
+  } else if (videoEl.src) {
+    videoEl.currentTime = timeSeconds;
+  }
+}
+
+function playMedia() {
+  if (webCodecsPlayer) {
+    const result = webCodecsPlayer.play();
+    playBtn.textContent = 'Pause';
+    renderJassubAt(webCodecsPlayer.currentTime);
+    return result;
+  }
+  return videoEl.play();
+}
+
+function pauseMedia() {
+  if (webCodecsPlayer) {
+    webCodecsPlayer.pause();
+    playBtn.textContent = 'Play';
+    renderJassubAt(webCodecsPlayer.currentTime);
+  } else videoEl.pause();
+}
+
 function setLinePlayIndicator(active) {
   if (playCurrentLineBtn) {
     playCurrentLineBtn.classList.toggle('is-line-playing', active);
@@ -3515,12 +4196,10 @@ function stopLinePlaybackLoop() {
 
 function finishLinePlaybackAt(targetMs) {
   stopLinePlaybackLoop();
-  if (videoEl.src && !videoEl.paused) {
-    videoEl.pause();
-  }
+  if (hasActiveMedia() && !isMediaPaused()) pauseMedia();
   playheadMs = Math.max(0, Math.min(durationMs, Math.round(targetMs)));
   seeker.value = String(playheadMs / 1000);
-  if (videoEl.src) videoEl.currentTime = playheadMs / 1000;
+  seekMedia(playheadMs / 1000);
   renderSyncedViews();
   publishState();
 }
@@ -3533,12 +4212,12 @@ function startLinePlaybackLoop() {
       linePlayRafId = 0;
       return;
     }
-    if (videoEl.src) {
-      const currentVidMs = Math.round(videoEl.currentTime * 1000);
+    if (hasActiveMedia()) {
+      const currentVidMs = Math.round(getMediaTime() * 1000);
       playheadMs = currentVidMs;
-      seeker.value = String(videoEl.currentTime);
+      seeker.value = String(getMediaTime());
       renderSyncedViews();
-      if (currentVidMs >= lineStopAtMs || videoEl.ended) {
+      if (currentVidMs >= lineStopAtMs || (activeMediaEngine === 'html5' && videoEl.ended)) {
         finishLinePlaybackAt(lineStopAtMs);
         return;
       }
@@ -3561,7 +4240,7 @@ function startLinePlaybackLoop() {
 function stepToLine(delta) {
   if (!parsedRows.length) return;
   stopLinePlaybackLoop();
-  if (videoEl.src && !videoEl.paused) videoEl.pause();
+  if (hasActiveMedia() && !isMediaPaused()) pauseMedia();
   let curIdx = parsedRows.findIndex((r) => r.lineNumber === selectedLineNumber);
   if (curIdx === -1) {
     curIdx = parsedRows.findIndex((r) => playheadMs >= r.startMs && playheadMs <= r.endMs);
@@ -3684,9 +4363,9 @@ if (playCurrentLineBtn) {
     setLinePlayIndicator(true);
     playheadMs = Math.max(0, Math.min(durationMs, Math.round(target.startMs)));
     seeker.value = String(playheadMs / 1000);
-    if (videoEl.src) {
-      videoEl.currentTime = playheadMs / 1000;
-      Promise.resolve(videoEl.play()).catch((err) => {
+    if (hasActiveMedia()) {
+      seekMedia(playheadMs / 1000);
+      Promise.resolve(playMedia()).catch((err) => {
         stopLinePlaybackLoop();
         if (mediaStatus) {
           mediaStatus.textContent = '· Playback blocked (' + (err && err.name ? err.name : 'error') + ')';
@@ -3747,8 +4426,21 @@ wirePaneResizer(colResizer, 'col');
 wirePaneResizer(rowResizer, 'row');
 
 function enableDomSubtitleFallback() {
-  octopusReady = false;
-  octopusFallbackMode = true;
+  jassubReady = false;
+  jassubFallbackMode = true;
+  const workerBlobUrl = jassubWorkerBlobUrl;
+  jassubWorkerBlobUrl = null;
+  if (jassubInstance) {
+    const instance = jassubInstance;
+    jassubInstance = null;
+    instance.destroy().catch((error) => {
+      console.error('Could not destroy failed JASSUB instance:', error);
+    }).finally(() => {
+      if (workerBlobUrl) URL.revokeObjectURL(workerBlobUrl);
+    });
+  } else if (workerBlobUrl) {
+    URL.revokeObjectURL(workerBlobUrl);
+  }
   if (assCanvas) assCanvas.classList.add('hidden');
   if (overlay) overlay.classList.remove('hidden');
 }
@@ -3758,10 +4450,8 @@ function syncAssCanvasBounds() {
   const stageW = videoStage.clientWidth;
   const stageH = videoStage.clientHeight;
   if (stageW <= 0 || stageH <= 0) return;
-  let ratio = 16 / 9;
-  if (videoEl && videoEl.src && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
-    ratio = videoEl.videoWidth / videoEl.videoHeight;
-  }
+  const dimensions = getJassubVideoSize();
+  const ratio = dimensions.width / dimensions.height;
   const stageRatio = stageW / stageH;
   let drawW = stageW;
   let drawH = stageH;
@@ -3780,78 +4470,83 @@ function syncAssCanvasBounds() {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const pixelW = Math.max(2, Math.round(drawW * dpr));
   const pixelH = Math.max(2, Math.round(drawH * dpr));
-  if (octopusInstance && octopusReady) {
-    octopusInstance.resize(pixelW, pixelH);
-    octopusInstance.setCurrentTime(playheadMs / 1000);
+  if (jassubInstance && jassubReady) {
+    if (!lastJassubSize || lastJassubSize.width !== pixelW || lastJassubSize.height !== pixelH) {
+      lastJassubSize = { width: pixelW, height: pixelH };
+      jassubInstance.resize(true, pixelW, pixelH)
+        .then(() => renderJassubAt(playheadMs / 1000))
+        .catch((error) => {
+          console.error('JASSUB resize failed:', error);
+          enableDomSubtitleFallback();
+        });
+    } else {
+      renderJassubAt(playheadMs / 1000);
+    }
   }
 }
 
-async function initSubtitlesOctopus() {
-  if (!assCanvas || !videoStage || typeof window.SubtitlesOctopus !== 'function') {
+async function initJassub() {
+  if (!assCanvas || !videoStage) {
     enableDomSubtitleFallback();
     return;
   }
-  const workerUri = videoStage.getAttribute('data-octopus-worker') || '';
-  const baseUri = videoStage.getAttribute('data-octopus-base') || '';
-  const fontUri = videoStage.getAttribute('data-octopus-font') || '';
-  if (!workerUri || !baseUri) {
+  const baseUri = videoStage.getAttribute('data-jassub-base') || '';
+  const fontUri = videoStage.getAttribute('data-jassub-font') || '';
+  if (!baseUri || !fontUri) {
     enableDomSubtitleFallback();
     return;
   }
 
-  let workerUrl = workerUri;
+  let instance = null;
   try {
-    const resp = await fetch(workerUri);
-    if (resp.ok) {
-      const workerCode = await resp.text();
-      const bootstrap = 'var Module = { locateFile: function(p) { return ' + JSON.stringify(baseUri) + ' + p; } };\\n' + workerCode;
-      workerUrl = URL.createObjectURL(new Blob([bootstrap], { type: 'application/javascript' }));
+    const JASSUB = await loadJassubRuntime();
+    const workerUri = baseUri + 'worker/worker.js';
+    const workerResponse = await fetch(workerUri);
+    if (!workerResponse.ok) {
+      throw new Error('Failed to fetch JASSUB worker: HTTP ' + workerResponse.status);
     }
-  } catch {
-    // fallback directly to workerUri
-  }
-
-  syncAssCanvasBounds();
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  assCanvas.width = Math.max(320, Math.round((videoStage.clientWidth || 640) * dpr));
-  assCanvas.height = Math.max(180, Math.round((videoStage.clientHeight || 360) * dpr));
-
-  const fontsMap = fontUri
-    ? {
+    jassubWorkerBlobUrl = URL.createObjectURL(
+      new Blob([await workerResponse.text()], { type: 'text/javascript' })
+    );
+    syncAssCanvasBounds();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    assCanvas.width = Math.max(320, Math.round((videoStage.clientWidth || 640) * dpr));
+    assCanvas.height = Math.max(180, Math.round((videoStage.clientHeight || 360) * dpr));
+    let assText = serializeAsTarget('ass');
+    const fontsMap = {
         'liberation sans': fontUri,
         arial: fontUri,
         'plus jakarta sans': fontUri,
         'jetbrains mono': fontUri,
         'sans-serif': fontUri,
-      }
-    : {};
-
-  try {
-    octopusInstance = new window.SubtitlesOctopus({
+    };
+    instance = new JASSUB({
       canvas: assCanvas,
-      subContent: serializeAsTarget('ass'),
+      subContent: assText,
       availableFonts: fontsMap,
-      fallbackFont: fontUri || undefined,
-      workerUrl,
-      targetFps: 30,
+      defaultFont: 'liberation sans',
+      workerUrl: jassubWorkerBlobUrl,
+      wasmUrl: baseUri + 'wasm/jassub-worker.wasm',
+      modernWasmUrl: baseUri + 'wasm/jassub-worker-modern.wasm',
+      wasmWorkerUrl: baseUri + 'wasm/jassub-worker.js',
+      modernWasmWorkerUrl: baseUri + 'wasm/jassub-worker-modern.js',
+      queryFonts: false,
       prescaleFactor: 1.0,
-      onReady: () => {
-        octopusReady = true;
-        octopusFallbackMode = false;
-        assCanvas.classList.remove('hidden');
-        if (overlay) overlay.classList.add('hidden');
-        syncAssCanvasBounds();
-        const assText = serializeAsTarget('ass');
-        lastOctopusTrack = assText;
-        octopusInstance.setTrack(assText);
-        octopusInstance.setCurrentTime(playheadMs / 1000);
-        octopusInstance.setIsPaused(!videoEl || videoEl.paused, playheadMs / 1000);
-      },
-      onError: () => {
-        enableDomSubtitleFallback();
-      },
     });
-  } catch {
+    jassubInstance = instance;
+    await instance.ready;
+    assText = serializeAsTarget('ass');
+    await instance.renderer.setTrack(assText);
+    jassubReady = true;
+    jassubFallbackMode = false;
+    lastJassubTrack = assText;
+    assCanvas.classList.remove('hidden');
+    if (overlay) overlay.classList.add('hidden');
+    syncAssCanvasBounds();
+    renderJassubAt(playheadMs / 1000);
+  } catch (error) {
+    console.error('Could not initialize JASSUB:', error);
+    if (instance && !jassubInstance) jassubInstance = instance;
     enableDomSubtitleFallback();
   }
 }
@@ -3867,16 +4562,16 @@ if (typeof ResizeObserver !== 'undefined') {
 }
 
 playBtn.addEventListener('click', () => {
-  if (!videoEl.src) return;
+  if (!hasActiveMedia()) return;
   stopLinePlaybackLoop();
-  if (videoEl.paused) {
-    Promise.resolve(videoEl.play()).catch((err) => {
+  if (isMediaPaused()) {
+    Promise.resolve(playMedia()).catch((err) => {
       if (mediaStatus) {
         mediaStatus.textContent = '· Playback blocked (' + (err && err.name ? err.name : 'error') + ')';
       }
     });
   } else {
-    videoEl.pause();
+    pauseMedia();
   }
 });
 
@@ -3884,31 +4579,28 @@ videoEl.addEventListener('loadedmetadata', () => {
   syncAssCanvasBounds();
 });
 videoEl.addEventListener('play', () => {
+  if (activeMediaEngine !== 'html5') return;
   playBtn.textContent = 'Pause';
-  if (octopusInstance && octopusReady) {
-    octopusInstance.setIsPaused(false, videoEl.currentTime || 0);
-  }
+  renderJassubAt(videoEl.currentTime || 0);
 });
 videoEl.addEventListener('pause', () => {
+  if (activeMediaEngine !== 'html5') return;
   playBtn.textContent = 'Play';
-  if (octopusInstance && octopusReady) {
-    octopusInstance.setIsPaused(true, videoEl.currentTime || 0);
-  }
+  renderJassubAt(videoEl.currentTime || 0);
   if (lineStopAtMs !== null && playheadMs < lineStopAtMs) {
     stopLinePlaybackLoop();
   }
 });
 videoEl.addEventListener('seeked', () => {
-  if (octopusInstance && octopusReady) {
-    octopusInstance.setCurrentTime(videoEl.currentTime || 0);
-  }
+  if (activeMediaEngine !== 'html5') return;
+  renderJassubAt(videoEl.currentTime || 0);
 });
 videoEl.addEventListener('ratechange', () => {
-  if (octopusInstance && octopusReady) {
-    octopusInstance.setRate(videoEl.playbackRate || 1);
-  }
+  if (activeMediaEngine !== 'html5') return;
+  renderJassubAt(videoEl.currentTime || 0);
 });
 videoEl.addEventListener('error', () => {
+  if (activeMediaEngine !== 'html5') return;
   stopLinePlaybackLoop();
   if (!videoEl.src) return;
   const err = videoEl.error;
@@ -3936,12 +4628,13 @@ videoEl.addEventListener('error', () => {
 seeker.addEventListener('input', () => {
   stopLinePlaybackLoop();
   playheadMs = Number(seeker.value) * 1000;
-  if (videoEl.src) videoEl.currentTime = Number(seeker.value);
+  seekMedia(Number(seeker.value));
   renderSyncedViews();
   publishState();
 });
 
 videoEl.addEventListener('timeupdate', () => {
+  if (activeMediaEngine !== 'html5') return;
   playheadMs = Math.round(videoEl.currentTime * 1000);
   if (lineStopAtMs !== null && playheadMs >= lineStopAtMs) {
     finishLinePlaybackAt(lineStopAtMs);
@@ -3956,7 +4649,7 @@ function seekFromMs(ms) {
   stopLinePlaybackLoop();
   playheadMs = Math.max(0, Math.min(durationMs, Math.round(ms)));
   seeker.value = String(playheadMs / 1000);
-  if (videoEl.src) videoEl.currentTime = playheadMs / 1000;
+  seekMedia(playheadMs / 1000);
   renderSyncedViews();
   publishState();
 }
@@ -4325,11 +5018,10 @@ function updateRowField(lineNumber, field, value) {
     vscode.postMessage({ type: 'updateSubtitleContent', content: serializeAsTarget(docFormat) });
   }
 
-  if (octopusInstance && octopusReady) {
+  if (jassubInstance && jassubReady) {
     const assText = serializeAsTarget('ass');
-    lastOctopusTrack = assText;
-    octopusInstance.setTrack(assText);
-    octopusInstance.setCurrentTime(playheadMs / 1000);
+    updateJassubTrack(assText);
+    renderJassubAt(playheadMs / 1000);
   }
   drawPeaks();
 }
@@ -4364,11 +5056,10 @@ function updateRowTiming(lineNumber, startMs, endMs) {
   const endInp = assRows.querySelector('tr[data-line="' + lineNumber + '"] input[data-field="end"]');
   if (endInp && document.activeElement !== endInp) endInp.value = row.end;
 
-  if (octopusInstance && octopusReady) {
+  if (jassubInstance && jassubReady) {
     const assText = serializeAsTarget('ass');
-    lastOctopusTrack = assText;
-    octopusInstance.setTrack(assText);
-    octopusInstance.setCurrentTime(playheadMs / 1000);
+    updateJassubTrack(assText);
+    renderJassubAt(playheadMs / 1000);
   }
   drawPeaks();
 }
@@ -4618,7 +5309,7 @@ function renderGrid() {
       selectedLineNumber = row.lineNumber;
       playheadMs = row.startMs;
       seeker.value = String(playheadMs / 1000);
-      if (videoEl.src) videoEl.currentTime = playheadMs / 1000;
+      seekMedia(playheadMs / 1000);
       renderSyncedViews();
       publishState();
     });
@@ -4669,19 +5360,16 @@ function renderSyncedViews() {
     frameJumpInput.value = String(Math.max(0, Math.round((playheadMs / 1000) * safeFps)));
   }
   renderActiveView();
-  if (octopusInstance && octopusReady) {
+  if (jassubInstance && jassubReady) {
     const assText = serializeAsTarget('ass');
-    if (assText !== lastOctopusTrack) {
-      lastOctopusTrack = assText;
-      octopusInstance.setTrack(assText);
-    }
+    if (assText !== lastJassubTrack) updateJassubTrack(assText);
     const nowPerf = performance.now();
-    const isVidPlaying = Boolean(videoEl && videoEl.src && !videoEl.paused);
-    if (!isVidPlaying || nowPerf - lastOctopusTimeSync >= 80) {
-      lastOctopusTimeSync = nowPerf;
-      octopusInstance.setCurrentTime(playheadMs / 1000);
+    const isVidPlaying = hasActiveMedia() && !isMediaPaused();
+    if (!isVidPlaying || nowPerf - lastJassubTimeSync >= 80) {
+      lastJassubTimeSync = nowPerf;
+      renderJassubAt(playheadMs / 1000);
     }
-  } else if (octopusFallbackMode && overlay) {
+  } else if (jassubFallbackMode && overlay) {
     const active = parsedRows.find((r) => playheadMs >= r.startMs && playheadMs <= r.endMs);
     if (!active) {
       overlay.replaceChildren();
@@ -4879,6 +5567,9 @@ window.addEventListener('message', (event) => {
     showMediaError(msg.title, msg.detail, msg.canFallback !== false);
   } else if (msg.type === 'mediaLoaded') {
     hideMediaError();
+    webCodecsPlayer?.close();
+    webCodecsPlayer = null;
+    activeMediaEngine = msg.decoder === 'webcodecs' ? 'webcodecs' : 'html5';
     lastMediaCodecs = {
       videoCodec: msg.videoCodec || 'unknown',
       pixFmt: msg.pixFmt || 'n/a',
@@ -4888,8 +5579,86 @@ window.addEventListener('message', (event) => {
     videoEl.pause();
     videoEl.removeAttribute('src');
     videoEl.load();
-    videoEl.src = msg.mediaUri;
-    videoEl.load();
+    if (activeMediaEngine === 'webcodecs') {
+      videoEl.classList.add('hidden');
+      decodedVideoCanvas.classList.remove('hidden');
+      if (mediaStatus) mediaStatus.textContent = '· Opening Matroska with WebCodecs...';
+      durationMs = 0;
+      seeker.max = '0';
+      waveformPeaks = [];
+      window.AssStudioVideoDecoder.MatroskaWebCodecsPlayer.open(
+        msg.mediaUri,
+        decodedVideoCanvas,
+        {
+          onTime: (timeSeconds) => {
+            playheadMs = Math.round(timeSeconds * 1000);
+            seeker.value = String(timeSeconds);
+            renderSyncedViews();
+            publishState();
+          },
+          onMetadata: (metadata) => {
+            durationMs = Math.round(metadata.durationSeconds * 1000);
+            seeker.max = String(metadata.durationSeconds);
+            audioDuration.textContent = fmt(durationMs);
+            if (mediaStatus) {
+              mediaStatus.textContent =
+                '· ' +
+                (msg.fileName || 'Matroska') +
+                ' (WebCodecs · ' +
+                metadata.codec +
+                (metadata.audioAvailable ? ' · audio ready)' : ' · no supported audio track)');
+            }
+            syncAssCanvasBounds();
+            renderSyncedViews();
+          },
+          onWaveformPeaks: (peaks) => {
+            waveformPeaks = peaks;
+            drawPeaks();
+          },
+          onAudioError: (error) => {
+            if (mediaStatus) mediaStatus.textContent = '· Audio unavailable: ' + error.message;
+          },
+          onError: (error) => {
+            stopLinePlaybackLoop();
+            playBtn.textContent = 'Play';
+            showMediaError('WebCodecs video playback failed', error.message, true);
+          },
+          onEnded: () => {
+            playBtn.textContent = 'Play';
+            renderJassubAt(playheadMs / 1000);
+            if (lineStopAtMs !== null && playheadMs < lineStopAtMs) {
+              finishLinePlaybackAt(lineStopAtMs);
+            }
+          },
+        }
+      )
+        .then(async (player) => {
+          if (activeMediaEngine !== 'webcodecs') {
+            player.close();
+            return;
+          }
+          webCodecsPlayer = player;
+          await player.seek(0);
+          syncAssCanvasBounds();
+          renderSyncedViews();
+          publishState();
+        })
+        .catch((error) => {
+          activeMediaEngine = 'html5';
+          decodedVideoCanvas.classList.add('hidden');
+          videoEl.classList.remove('hidden');
+          showMediaError(
+            'WebCodecs could not open this Matroska file',
+            error instanceof Error ? error.message : String(error),
+            true
+          );
+        });
+    } else {
+      decodedVideoCanvas.classList.add('hidden');
+      videoEl.classList.remove('hidden');
+      videoEl.src = msg.mediaUri;
+      videoEl.load();
+    }
     if (typeof msg.fps === 'number' && msg.fps > 0) {
       videoFps = msg.fps;
     }
@@ -4910,7 +5679,7 @@ window.addEventListener('message', (event) => {
   }
 });
 
-void initSubtitlesOctopus();
+void initJassub();
 vscode.postMessage({ type: 'ready' });`;
 
   const generated: GeneratedExtensionFile[] = [
@@ -4951,6 +5720,28 @@ vscode.postMessage({ type: 'ready' });`;
       content: aiBatchToolTs,
     },
     {
+      path: 'scripts/build.mjs',
+      language: 'javascript',
+      purpose: 'Builds the VS Code host, WebCodecs player, and bundled JASSUB runtime assets',
+      content: buildScript,
+    },
+    {
+      path: 'src/jassubEntry.ts',
+      language: 'typescript',
+      purpose: 'Exposes the bundled JASSUB renderer to the extension webview',
+      content: `import JASSUB from 'jassub';
+
+const jassubWindow = window as Window & { JASSUB?: typeof JASSUB };
+jassubWindow.JASSUB = JASSUB;
+`,
+    },
+    {
+      path: 'webview/videoDecoder.ts',
+      language: 'typescript',
+      purpose: 'Matroska demuxing and WebCodecs video decoding for fast in-webview playback',
+      content: webviewVideoDecoderTs,
+    },
+    {
       path: 'syntaxes/ass.tmLanguage.json',
       language: 'json',
       purpose: 'SubStation Alpha (.ass) TextMate Grammar with \\k-Tag Highlighting',
@@ -4983,6 +5774,7 @@ vscode.postMessage({ type: 'ready' });`;
 src/**
 test/**
 tests/**
+scripts/**
 **/*.ts
 **/*.map
 tsconfig.json
